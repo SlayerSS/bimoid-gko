@@ -1,0 +1,7 @@
+#!/usr/bin/python3
+import sys
+
+sys.path.insert(0, "/usr/lib/bimoid-gko")
+from bimoid_gko.app import main
+
+raise SystemExit(main())

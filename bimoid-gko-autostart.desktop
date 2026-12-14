@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Bimoid
+Comment=Автозапуск клиента Bimoid
+Exec=bimoid-gko --autostart
+Icon=bimoid-gko
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-after=panel
+X-KDE-StartupNotify=false
