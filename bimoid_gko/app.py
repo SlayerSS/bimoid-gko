@@ -1985,10 +1985,16 @@ class App(QObject):
         tray.show()
         self._tray_menu = menu
         self.tray = tray
+        self._tray_click_at = 0.0
 
     def tray_clicked(self, reason):
         if reason not in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             return
+        # Двойной щелчок по значку у часов приходит двумя событиями подряд.
+        now = time.monotonic()
+        if now - self._tray_click_at < 0.5:
+            return
+        self._tray_click_at = now
         unread = [p for p in self.people.values() if p.unread]
         if unread:
             unread.sort(key=lambda p: -p.last_time)

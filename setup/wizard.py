@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import getpass
 import os
+import pty
+import select
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from PyQt5.QtCore import QPointF, QProcess, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QPoint, QPointF, QProcess, QRectF, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
     QFont,
@@ -61,6 +65,12 @@ QLabel#chip { color: #1236E8; background: #E7EEFF; border-radius: 10px; padding:
 QLabel#detail { color: #8A4B52; font-size: 10pt; }
 QLineEdit#secret { background: white; color: #121826; border: 1px solid #D5DDEA; border-radius: 12px; padding: 10px 14px; font-size: 12pt; }
 QLineEdit#secret:focus { border: 1px solid #092AD6; }
+QFrame#account { background: white; border: 1px solid #D5DDEA; border-radius: 12px; }
+QFrame#account:hover { border: 1px solid #092AD6; }
+QLabel#accountName { color: #121826; font-size: 12pt; background: transparent; border: none; }
+QFrame#accountPopInner { background: white; border: 1px solid #D5DDEA; border-radius: 12px; }
+QPushButton#accountItem { background: transparent; color: #121826; border: none; border-radius: 8px; padding: 8px 12px; text-align: left; font-size: 12pt; }
+QPushButton#accountItem:hover { background: #E7EEFF; }
 QFrame#choice { background: white; border: 1px solid #E4E9F2; border-radius: 16px; }
 QFrame#choice[on="true"] { background: #F3F6FF; border: 2px solid #092AD6; }
 QLabel#tick { background: white; color: transparent; border: 2px solid #C5D0EA; border-radius: 8px; font-size: 14px; font-weight: 700; }
@@ -113,8 +123,21 @@ def _check_url() -> str:
     return path.as_posix()
 
 
+def _chevron_url() -> str:
+    path = Path(tempfile.gettempdir()) / "bimoid-setup-chevron.png"
+    image = QImage(36, 24, QImage.Format_ARGB32)
+    image.fill(Qt.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(QColor("#8B9BB0"), 2.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.drawPolyline(QPolygonF([QPointF(8, 7), QPointF(18, 16), QPointF(28, 7)]))
+    painter.end()
+    image.save(str(path), "PNG")
+    return path.as_posix()
+
+
 def wizard_style() -> str:
-    return QSS.replace("@CHECK@", _check_url())
+    return QSS.replace("@CHECK@", _check_url()).replace("@CHEVRON@", _chevron_url())
 
 
 def _trim_rel(text: str) -> str:
@@ -163,6 +186,136 @@ def user_version() -> str:
     return ""
 
 
+def admin_accounts() -> list[str]:
+    """Учётки, которым разрешено ставить программы всем: группы wheel, sudo, astra-admin."""
+    found = []
+    try:
+        lines = Path("/etc/group").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        parts = line.split(":")
+        if len(parts) < 4 or parts[0] not in ("wheel", "sudo", "astra-admin"):
+            continue
+        for name in parts[3].split(","):
+            name = name.strip()
+            if name and name not in found:
+                found.append(name)
+    current = getpass.getuser()
+    if not found:
+        return [current]
+    ordered = []
+    if current in found:
+        ordered.append(current)
+    if "user" in found and "user" not in ordered:
+        ordered.append("user")
+    for name in found:
+        if name not in ordered:
+            ordered.append(name)
+    return ordered
+
+
+def _status_code(status: int) -> int:
+    if os.WIFEXITED(status):
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return 128 + os.WTERMSIG(status)
+    return 1
+
+
+def _reap(pid: int) -> int:
+    try:
+        _done, status = os.waitpid(pid, 0)
+    except ChildProcessError:
+        return 0
+    return _status_code(status)
+
+
+def run_as_admin(account: str, secret: str, args: list[str]) -> tuple[int, str]:
+    """Пароль выбранной учётки. Своя учётка идёт в sudo, чужая — через su, затем sudo."""
+    if account == getpass.getuser():
+        proc = subprocess.run(
+            ["sudo", "-k", "-S", "-p", "", "--", *args],
+            input=secret + "\n",
+            text=True,
+            capture_output=True,
+        )
+        out = ((proc.stdout or "") + (proc.stderr or "")).replace(secret, "")
+        return proc.returncode, out.strip()
+
+    quoted = " ".join(shlex.quote(part) for part in args)
+    inner = "printf '%s\\n' BIM_READY; IFS= read -r p; printf '%s\\n' \"$p\" | sudo -k -S -p '' -- " + quoted
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("su", ["su", "-c", inner, account])
+    sent_su = False
+    sent_sudo = False
+    chunks = b""
+    deadline = time.time() + 180
+    code = 1
+    try:
+        while time.time() < deadline:
+            ready, _, _ = select.select([fd], [], [], 0.3)
+            if ready:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    code = _reap(pid)
+                    break
+                chunks += chunk
+                folded = chunks.lower()
+                if not sent_su and (b"assword" in folded or "арол".encode() in folded):
+                    os.write(fd, secret.encode("utf-8") + b"\n")
+                    sent_su = True
+                elif sent_su and not sent_sudo and b"BIM_READY" in chunks:
+                    os.write(fd, secret.encode("utf-8") + b"\n")
+                    sent_sudo = True
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                code = _status_code(status)
+                break
+        else:
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+            code = _reap(pid)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if not sent_su:
+        code = 1
+    text = chunks.decode("utf-8", "replace").replace(secret, "")
+    clean = []
+    for line in text.splitlines():
+        if "BIM_READY" in line or "Пароль" in line or "assword" in line:
+            continue
+        clean.append(line)
+    return code, "\n".join(clean).strip()
+
+
+class SudoJob(QThread):
+    done = pyqtSignal(int, str)
+
+    def __init__(self, account: str, secret: str, args: list[str]):
+        super().__init__()
+        self.account = account
+        self.secret = secret
+        self.args = args
+
+    def run(self):
+        try:
+            code, out = run_as_admin(self.account, self.secret, self.args)
+        except Exception as exc:
+            code, out = 1, str(exc)
+        self.secret = ""
+        self.done.emit(code, out)
+
+
 def system_version() -> str:
     try:
         raw = subprocess.check_output(
@@ -175,6 +328,34 @@ def system_version() -> str:
     if "not installed" in raw.lower() or "не установлен" in raw.lower():
         return ""
     return _trim_rel(raw)
+
+
+def clear_shortcuts(home: Path) -> None:
+    """Убирает ярлык со стола, из меню и из автозапуска этой домашней папки."""
+    desks = []
+    dirs = home / ".config" / "user-dirs.dirs"
+    if dirs.is_file():
+        for line in dirs.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith('XDG_DESKTOP_DIR="'):
+                raw = line.split('"', 2)[1].replace("$HOME", str(home))
+                desks.append(Path(raw))
+    desks.extend((home / "Рабочий стол", home / "Desktop"))
+    desks.extend((
+        home / ".local" / "share" / "applications",
+        home / ".config" / "autostart",
+    ))
+    seen = set()
+    for folder in desks:
+        key = str(folder)
+        if key in seen:
+            continue
+        seen.add(key)
+        link = folder / "bimoid-gko.desktop"
+        if link.is_file():
+            link.unlink()
+    marker = home / ".config" / "bimoid-gko" / "desktop-shortcut"
+    if marker.is_file():
+        marker.unlink()
 
 
 def desktop_dir() -> Path | None:
@@ -316,6 +497,77 @@ class Choice(QFrame):
         super().mousePressEvent(event)
 
 
+class AccountField(QFrame):
+    """Поле учётки без системного списка: рамка не становится квадратной."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("account")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(46)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 8, 14, 8)
+        self._name = QLabel()
+        self._name.setObjectName("accountName")
+        arrow = QLabel()
+        arrow.setPixmap(QPixmap(_chevron_url()).scaled(14, 8, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        row.addWidget(self._name, 1)
+        row.addWidget(arrow)
+        self._names = []
+        self._popup = None
+
+    def clear(self):
+        self._names = []
+
+    def addItems(self, names):
+        self._names = list(names)
+        if names and not self._name.text():
+            self._name.setText(names[0])
+
+    def setCurrentText(self, text):
+        self._name.setText(text)
+
+    def currentText(self):
+        return self._name.text()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._open()
+        super().mousePressEvent(event)
+
+    def _open(self):
+        if not self._names:
+            return
+        if self._popup is not None:
+            self._popup.close()
+        popup = QFrame(self.window(), Qt.Popup | Qt.FramelessWindowHint)
+        popup.setAttribute(Qt.WA_TranslucentBackground)
+        outer = QVBoxLayout(popup)
+        outer.setContentsMargins(0, 0, 0, 0)
+        inner = QFrame()
+        inner.setObjectName("accountPopInner")
+        inner.setMinimumWidth(self.width())
+        items = QVBoxLayout(inner)
+        items.setContentsMargins(6, 6, 6, 6)
+        items.setSpacing(2)
+        for text in self._names:
+            button = QPushButton(text)
+            button.setObjectName("accountItem")
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, picked=text: self._pick(picked))
+            items.addWidget(button)
+        outer.addWidget(inner)
+        popup.adjustSize()
+        popup.move(self.mapToGlobal(QPoint(0, self.height() + 6)))
+        popup.show()
+        self._popup = popup
+
+    def _pick(self, text):
+        self._name.setText(text)
+        if self._popup is not None:
+            self._popup.close()
+
+
 class Installer(QDialog):
     def __init__(self, rpm: str):
         super().__init__()
@@ -411,7 +663,7 @@ class Installer(QDialog):
         self.choice_all = Choice(
             "system",
             "Всем на компьютере",
-            "В общие папки, чтобы программа была у каждой учётной записи. Нужен пароль того, кто запустил мастер.",
+            "В общие папки, чтобы программа была у каждой учётной записи. Нужен пароль учётки с правами, её можно выбрать.",
         )
         self.choice_user.picked.connect(self._pick)
         self.choice_all.picked.connect(self._pick)
@@ -461,6 +713,11 @@ class Installer(QDialog):
         self.p_lead = QLabel()
         self.p_lead.setObjectName("lead")
         self.p_lead.setWordWrap(True)
+        self.account_label = QLabel("Учётная запись")
+        self.account_label.setObjectName("lead")
+        self.account_box = AccountField()
+        self.account_label.hide()
+        self.account_box.hide()
         self.pass_edit = QLineEdit()
         self.pass_edit.setObjectName("secret")
         self.pass_edit.setEchoMode(QLineEdit.Password)
@@ -475,6 +732,8 @@ class Installer(QDialog):
         lay.addWidget(self.p_kicker)
         lay.addWidget(self.p_title)
         lay.addWidget(self.p_lead)
+        lay.addWidget(self.account_label)
+        lay.addWidget(self.account_box)
         lay.addWidget(self.pass_edit)
         lay.addWidget(self.bar)
         lay.addWidget(self.detail)
@@ -577,7 +836,7 @@ class Installer(QDialog):
             self.c_title.setText("Удалить у всех?")
             self.c_lead.setText(
                 f"Программа исчезнет из общих папок компьютера. "
-                f"Для этого нужен пароль учётной записи {self.login_name}. "
+                "Для этого выберите учётную запись с правами и введите её пароль. "
                 "Переписка каждого останется в его домашней папке."
             )
             self.btn_primary.setText("Удалить")
@@ -592,9 +851,17 @@ class Installer(QDialog):
         if system:
             self.p_title.setText("Права для всех пользователей")
             self.p_lead.setText(
-                f"Введите пароль учётной записи {self.login_name}. "
-                "Им подтверждается запись в общие папки компьютера."
+                "Выберите учётную запись, которой разрешено ставить программы, и введите её пароль."
             )
+            self.account_box.clear()
+            accounts = admin_accounts()
+            self.account_box.addItems(accounts)
+            if self.login_name in accounts:
+                self.account_box.setCurrentText(self.login_name)
+            elif "user" in accounts:
+                self.account_box.setCurrentText("user")
+            self.account_label.show()
+            self.account_box.show()
             self.pass_edit.clear()
             self.pass_edit.show()
             self.bar.hide()
@@ -605,6 +872,8 @@ class Installer(QDialog):
             self.pass_edit.setFocus()
             return
         who = f"учётной записи {self.login_name}"
+        self.account_label.hide()
+        self.account_box.hide()
         self.p_title.setText("Удаление" if remove else "Запись файлов")
         self.p_lead.setText(f"Записываю в домашнюю папку {who}." if not remove else f"Убираю файлы {who}.")
         self.pass_edit.hide()
@@ -723,31 +992,67 @@ class Installer(QDialog):
                 for item in ICON_ROOT.rglob(name):
                     if item.is_file():
                         item.unlink()
-        desk = desktop_dir()
-        system = Path("/usr/share/applications/bimoid-gko.desktop")
-        if desk is not None:
-            link = desk / "bimoid-gko.desktop"
-            if system.is_file():
-                shutil.copy2(system, link)
-                link.chmod(0o755)
-            elif link.is_file():
-                link.unlink()
+        clear_shortcuts(HOME)
 
     def _start_sudo(self, secret: str):
-        if self.proc is not None:
-            self.proc.deleteLater()
-        args = ["rpm", "-e", "bimoid-gko"] if self.action == "remove" else ["rpm", "-Uvh", "--force", self.rpm]
-        self.proc = QProcess(self)
-        self.proc.setProcessChannelMode(QProcess.MergedChannels)
-        self.proc.finished.connect(self._sudo_finished)
-        self.proc.start("sudo", ["-k", "-S", "-p", "", "--", *args])
-        self.proc.write(secret.encode("utf-8") + b"\n")
-        self.proc.closeWriteChannel()
+        account = self.account_box.currentText().strip() or self.login_name
+        self.admin_account = account
+        if self.action == "remove":
+            script = Path(tempfile.gettempdir()) / "bimoid-clear-shortcuts.py"
+            script.write_text(
+                "from pathlib import Path\n"
+                "def clear(home):\n"
+                "    desks = []\n"
+                "    dirs = home / '.config' / 'user-dirs.dirs'\n"
+                "    if dirs.is_file():\n"
+                "        for line in dirs.read_text(encoding='utf-8', errors='replace').splitlines():\n"
+                "            if line.startswith('XDG_DESKTOP_DIR=\"'):\n"
+                "                raw = line.split('\"', 2)[1].replace('$HOME', str(home))\n"
+                "                desks.append(Path(raw))\n"
+                "    desks.extend((home / 'Рабочий стол', home / 'Desktop',\n"
+                "                  home / '.local' / 'share' / 'applications',\n"
+                "                  home / '.config' / 'autostart'))\n"
+                "    seen = set()\n"
+                "    for folder in desks:\n"
+                "        if str(folder) in seen:\n"
+                "            continue\n"
+                "        seen.add(str(folder))\n"
+                "        link = folder / 'bimoid-gko.desktop'\n"
+                "        if link.is_file():\n"
+                "            link.unlink()\n"
+                "    marker = home / '.config' / 'bimoid-gko' / 'desktop-shortcut'\n"
+                "    if marker.is_file():\n"
+                "        marker.unlink()\n"
+                "for home in Path('/home').iterdir():\n"
+                "    if not home.is_dir():\n"
+                "        continue\n"
+                "    try:\n"
+                "        uid = home.stat().st_uid\n"
+                "    except OSError:\n"
+                "        continue\n"
+                "    if uid >= 1000:\n"
+                "        clear(home)\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            # Скрипт пакета при удалении старый и пропускает доменные столы.
+            args = [
+                "sh", "-c",
+                f"python3 {script}; rpm -e bimoid-gko; code=$?; "
+                "rpm -q bimoid-gko >/dev/null 2>&1 || code=0; "
+                f"rm -f {script}; exit $code",
+            ]
+        else:
+            args = ["rpm", "-Uvh", "--force", self.rpm]
+        self.proc = None
+        self.job = SudoJob(account, secret, args)
+        self.job.done.connect(self._sudo_finished)
+        self.job.start()
 
-    def _sudo_finished(self, code: int, _status):
-        out = ""
-        if self.proc is not None:
-            out = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace").strip()
+    def _sudo_finished(self, code: int, out=""):
+        if not isinstance(out, str):
+            out = ""
+        out = out.strip()
         self.busy = False
         if code == 0:
             self._success()
@@ -755,10 +1060,16 @@ class Installer(QDialog):
         self.bar.setRange(0, 1)
         self.bar.setValue(0)
         low = out.lower()
+        who = getattr(self, "admin_account", self.login_name)
+        if code == 124:
+            self.p_lead.setText("Учётка не ответила. Выберите её снова и повторите.")
+            self.detail.clear()
+            self._footer(retry=True)
+            return
         if "sudoers" in low or "не числится" in low:
             self.p_lead.setText(
-                f"У {self.login_name} нет прав ставить программы всем. "
-                "Можно записать Bimoid только в эту учётную запись."
+                f"У {who} нет прав ставить программы всем. "
+                "Выберите другую учётную запись или запишите Bimoid только себе."
             )
             self.detail.clear()
             self.btn_primary.setText("Только мне")
@@ -781,6 +1092,8 @@ class Installer(QDialog):
         self.bar.setRange(0, 1)
         self.bar.setValue(1)
         self.pass_edit.hide()
+        self.account_label.hide()
+        self.account_box.hide()
         self._refresh_versions()
         if self.action == "remove" and self.scope == "user":
             self.d_title.setText(f"Удалено у {self.login_name}")

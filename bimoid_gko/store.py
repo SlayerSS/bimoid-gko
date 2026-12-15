@@ -156,16 +156,18 @@ def desktop_dir() -> Path | None:
 
 
 def ensure_desktop_shortcut() -> None:
-    marker = CONFIG_DIR / "desktop-shortcut"
     source = Path("/usr/share/applications/bimoid-gko.desktop")
-    if marker.exists() or not source.exists():
+    if not source.exists():
         return
     target_dir = desktop_dir()
     if target_dir is None:
         return
+    target = target_dir / "bimoid-gko.desktop"
+    marker = CONFIG_DIR / "desktop-shortcut"
+    if target.is_file() and marker.exists():
+        return
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / "bimoid-gko.desktop"
         target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
         os.chmod(target, 0o755)
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)

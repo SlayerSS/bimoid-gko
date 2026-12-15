@@ -21,21 +21,17 @@ desktop_dir() {
     done
 }
 
-getent passwd | while IFS=: read -r user _ uid gid _ home shell; do
-    [ "$uid" -ge 1000 ] 2>/dev/null || continue
-    [ "$uid" -lt 60000 ] || continue
-    case "$shell" in */nologin|*/false) continue ;; esac
+# Основной случай — доменные учётки (каталог name@domain, номер далеко за 60000).
+# getent passwd их не перечисляет, поэтому обходим /home.
+for home in /home/*; do
     [ -d "$home" ] || continue
+    uid=$(stat -c %u "$home")
+    gid=$(stat -c %g "$home")
+    [ "$uid" -ge 1000 ] || continue
     marker="$home/.config/bimoid-gko/desktop-shortcut"
     desk=$(desktop_dir "$home")
     case "$1" in
         install)
-            if [ -n "$desk" ] && [ -f "$desk/$NAME" ]; then
-                install -m 0755 -o "$uid" -g "$gid" "$SRC" "$desk/$NAME"
-                rm -f "$home/.cache/icon-cache.kcache"
-                continue
-            fi
-            [ -e "$marker" ] && continue
             [ -n "$desk" ] || continue
             [ -d "$desk" ] || install -d -o "$uid" -g "$gid" "$desk" || continue
             install -m 0755 -o "$uid" -g "$gid" "$SRC" "$desk/$NAME" || continue
@@ -47,6 +43,9 @@ getent passwd | while IFS=: read -r user _ uid gid _ home shell; do
             ;;
         remove)
             [ -n "$desk" ] && rm -f "$desk/$NAME"
+            rm -f "$home/Рабочий стол/$NAME" "$home/Desktop/$NAME"
+            rm -f "$home/.local/share/applications/$NAME"
+            rm -f "$home/.config/autostart/$NAME"
             rm -f "$marker"
             ;;
     esac
