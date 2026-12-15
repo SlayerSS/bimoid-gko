@@ -98,6 +98,9 @@ DEFAULTS = {
     "show_offline": True,
     "enter_sends": True,
     "app_icon": "bubble",
+    "file_keep_months": 3,
+    "folder_warn_gb": 5,
+    "check_updates": True,
 }
 
 

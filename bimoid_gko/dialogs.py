@@ -112,12 +112,19 @@ class AddContactDialog(QDialog):
         return account, self.name.text().strip() or account, int(self.group.currentData()), self.auth.isChecked()
 
 
+def _cfg_int(cfg, key: str, default: int) -> int:
+    try:
+        return int(cfg.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
 class SettingsDialog(QDialog):
     def __init__(self, parent, cfg: store.Config):
         super().__init__(parent)
         self.cfg = cfg
         self.setWindowTitle("Настройки")
-        self.setMinimumWidth(440)
+        self.setMinimumWidth(480)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 20, 22, 18)
         lay.setSpacing(8)
@@ -135,7 +142,9 @@ class SettingsDialog(QDialog):
         self.start_hidden.setChecked(bool(cfg.get("start_hidden", True)))
         self.autologin = QCheckBox("Входить автоматически")
         self.autologin.setChecked(bool(cfg.get("autologin", True)))
-        for w in (self.autostart, self.start_hidden, self.autologin):
+        self.check_updates = QCheckBox("Проверять обновления при запуске")
+        self.check_updates.setChecked(bool(cfg.get("check_updates", True)))
+        for w in (self.autostart, self.start_hidden, self.autologin, self.check_updates):
             lay.addWidget(w)
 
         section("Уведомления")
@@ -212,6 +221,18 @@ class SettingsDialog(QDialog):
         self.ask_save = QCheckBox("Каждый раз спрашивать, куда сохранить")
         self.ask_save.setChecked(bool(cfg.get("ask_save", False)))
         lay.addWidget(self.ask_save)
+        files_form = QFormLayout()
+        self.keep_months = QSpinBox()
+        self.keep_months.setRange(0, 120)
+        self.keep_months.setSpecialValueText("не удалять")
+        self.keep_months.setValue(_cfg_int(cfg, "file_keep_months", 3))
+        self.folder_gb = QSpinBox()
+        self.folder_gb.setRange(0, 999)
+        self.folder_gb.setSpecialValueText("не предупреждать")
+        self.folder_gb.setValue(_cfg_int(cfg, "folder_warn_gb", 5))
+        files_form.addRow("Удалять файлы старше, месяцев", self.keep_months)
+        files_form.addRow("Сообщать, если папка больше, ГБ", self.folder_gb)
+        lay.addLayout(files_form)
 
         section("Переписка")
         self.enter_sends = QCheckBox("Enter — отправить, Shift+Enter — новая строка")
@@ -227,6 +248,7 @@ class SettingsDialog(QDialog):
         store.set_autostart(self.autostart.isChecked())
         self.cfg["start_hidden"] = self.start_hidden.isChecked()
         self.cfg["autologin"] = self.autologin.isChecked()
+        self.cfg["check_updates"] = self.check_updates.isChecked()
         self.cfg["notify"] = self.notify.isChecked()
         self.cfg["preview"] = self.preview.isChecked()
         self.cfg["sound"] = self.sound.isChecked()
@@ -243,6 +265,8 @@ class SettingsDialog(QDialog):
         self.cfg["app_icon"] = chosen
         self.cfg["download_dir"] = self.download.text().strip()
         self.cfg["ask_save"] = self.ask_save.isChecked()
+        self.cfg["file_keep_months"] = self.keep_months.value()
+        self.cfg["folder_warn_gb"] = self.folder_gb.value()
         self.cfg.save()
 
     def _pick_download(self):
@@ -427,7 +451,7 @@ class SearchDialog(QDialog):
 
 
 class AboutDialog(QDialog):
-    def __init__(self, parent):
+    def __init__(self, parent, on_check=None):
         super().__init__(parent)
         self.setWindowTitle("О программе")
         self.setFixedWidth(400)
@@ -447,15 +471,27 @@ class AboutDialog(QDialog):
         note.setObjectName("small")
         note.setWordWrap(True)
         note.setAlignment(Qt.AlignCenter)
+        link = QLabel('<a href="https://github.com/SlayerSS/bimoid-gko/releases">Страница релизов</a>')
+        link.setObjectName("muted")
+        link.setAlignment(Qt.AlignCenter)
+        link.setOpenExternalLinks(True)
         for w in (pic, title, org, author):
             lay.addWidget(w)
         lay.addSpacing(10)
         lay.addWidget(note)
+        lay.addWidget(link)
         lay.addSpacing(10)
+        row = QHBoxLayout()
+        if on_check is not None:
+            check = QPushButton("Проверить обновление")
+            check.clicked.connect(on_check)
+            row.addWidget(check)
+        row.addStretch(1)
         close = QPushButton("Закрыть")
         close.setObjectName("primary")
         close.clicked.connect(self.accept)
-        lay.addWidget(close)
+        row.addWidget(close)
+        lay.addLayout(row)
 
 
 def _combo(mapping: dict, current: int) -> QComboBox:

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import queue
 import sys
-import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -31,14 +32,14 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from bimoid_gko import __org__, files, store, theme
+from bimoid_gko import __org__, __version__, files, store, theme, updates
 from bimoid_gko import protocol as P
 from bimoid_gko.chat import ChatWindow
-from bimoid_gko.dialogs import AboutDialog, AddContactDialog, InfoDialog, OwnDialog, SearchDialog, SettingsDialog, TransportDialog, ask_text
+from bimoid_gko.dialogs import AboutDialog, AddContactDialog, InfoDialog, OwnDialog, SearchDialog, SettingsDialog, TransportDialog, _cfg_int, ask_text
 from bimoid_gko.roster import OWN_STATUSES, STATUS_TITLES, RosterWindow
 from bimoid_gko.session import Session
 from bimoid_gko.ru_qt import install as install_russian
-from bimoid_gko.widgets import SiteCredit, ToastManager, app_icon, avatar, clear_avatars, status_dot, use_icon, wordmark
+from bimoid_gko.widgets import SiteCredit, ToastManager, app_icon, avatar, clear_avatars, status_dot, tray_icon, use_icon, wordmark
 
 try:
     from PyQt5.QtNetwork import QLocalServer, QLocalSocket
@@ -319,6 +320,8 @@ class App(QObject):
         self.own_info: dict = {}
         self.own_dialog = None
         self.file_events: queue.Queue = queue.Queue()
+        self.update_events: queue.Queue = queue.Queue()
+        self._update_busy = False
         self._file_order = 0
         self.pending_info = None
         self.quitting = False
@@ -344,6 +347,13 @@ class App(QObject):
         self.tick = QTimer(self)
         self.tick.timeout.connect(self.expire_typing)
         self.tick.start(1000)
+        self.housekeeping = QTimer(self)
+        self.housekeeping.timeout.connect(self.maintain_downloads)
+        self.housekeeping.start(6 * 60 * 60 * 1000)
+        self._tray_phase = 0
+        self.tray_pulse = QTimer(self)
+        self.tray_pulse.setInterval(70)
+        self.tray_pulse.timeout.connect(self._tray_frame)
         QTimer.singleShot(0, self.boot)
 
     # ---------- запуск и вход
@@ -357,12 +367,15 @@ class App(QObject):
             hidden = self.autostart and bool(cfg.get("start_hidden", True)) and self.tray_available()
             self.reveal_on_ready = not hidden
             if not hidden:
-                self.login_win.show()
+                self.present(self.login_win)
             self.start_session(cfg["server"], int(cfg.get("port", P.PORT)), cfg["login"], password, int(cfg.get("status", 0)), bool(cfg.get("ssl")))
         else:
             self.reveal_on_ready = True
-            self.login_win.show()
+            self.present(self.login_win)
             (self.login_win.user if not self.login_win.user.text() else self.login_win.password).setFocus()
+        QTimer.singleShot(1500, self.maintain_downloads)
+        if cfg.get("check_updates", True):
+            QTimer.singleShot(6000, lambda: self.check_updates(False))
 
     def start_session(self, server, port, login, password, status, use_ssl):
         if self.login and login.lower() != self.login.lower():
@@ -412,9 +425,7 @@ class App(QObject):
     def show_login(self):
         self.roster.hide()
         self.login_win.set_busy(None)
-        self.login_win.show()
-        self.login_win.raise_()
-        self.login_win.activateWindow()
+        self.present(self.login_win)
 
     def logout(self):
         self.leaving = True
@@ -464,6 +475,7 @@ class App(QObject):
         if session is not None:
             self._drain(session.events, session)
         self._drain(self.file_events, None)
+        self._drain(self.update_events, None)
 
     def _drain(self, source, session):
         for _ in range(200):
@@ -1057,6 +1069,8 @@ class App(QObject):
         person = self.people.get(job["key"])
         if person is not None and job["incoming"] and not self.chat.is_reading(person.key()):
             self.notify(person, f"Файл получен: {names}")
+        if job["incoming"]:
+            QTimer.singleShot(0, self.maintain_downloads)
 
     def ev_file_fail(self, fid, text):
         job = self.files.get(fid)
@@ -1149,11 +1163,19 @@ class App(QObject):
 
     def show_roster(self):
         self.login_win.hide()
-        if self.roster.isMinimized():
-            self.roster.showNormal()
-        self.roster.show()
-        self.roster.raise_()
-        self.roster.activateWindow()
+        self.present(self.roster)
+
+    def present(self, window):
+        if window is self.roster and not self.joined:
+            self.roster.fit_column()
+        elif window is self.chat and not self.joined:
+            self.chat.fit_beside(self.roster)
+        if window.isMinimized():
+            window.showNormal()
+        window.setWindowOpacity(1.0)
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def reveal(self):
         if self.state in ("online", "reconnecting") or self.was_online:
@@ -1240,6 +1262,8 @@ class App(QObject):
             self.chat.setCentralWidget(self.chat.tabs)
             self.chat.set_tabbar(True)
             self.roster.set_joined(False)
+            if self.chat.pages:
+                self.present(self.chat)
 
     def apply_look(self):
         theme.apply(self.qapp, self.cfg.get("theme", "light"), self.cfg.get("font_family") or "", float(self.cfg.get("font_size", 10) or 10))
@@ -1334,6 +1358,78 @@ class App(QObject):
             return ""
         found.sort(key=lambda path: path.stat().st_mtime, reverse=True)
         return str(found[0])
+
+    def _save_root(self) -> Path | None:
+        """Папка сохранения. Домашний каталог и общие папки пользователя не чистим."""
+        try:
+            root = self._downloads().resolve()
+        except OSError:
+            return None
+        home = Path.home().resolve()
+        if root == home or root == Path(root.anchor) or home not in root.parents:
+            return None
+        broad = {
+            (home / name).resolve()
+            for name in (
+                "Загрузки", "Downloads", "Документы", "Documents",
+                "Рабочий стол", "Desktop", "Изображения", "Pictures",
+                "Видео", "Videos", "Музыка", "Music",
+            )
+        }
+        marker = home / ".config" / "user-dirs.dirs"
+        try:
+            for line in marker.read_text(encoding="utf-8").splitlines():
+                if not line.startswith("XDG_") or "=" not in line:
+                    continue
+                value = line.split("=", 1)[1].strip().strip('"').replace("$HOME", str(home))
+                if value:
+                    broad.add(Path(value).resolve())
+        except OSError:
+            pass
+        if root in broad:
+            return None
+        return root
+
+    def maintain_downloads(self):
+        root = self._save_root()
+        if root is None or not root.is_dir():
+            return
+        busy = set()
+        for job in self.files.values():
+            if job.get("phase") in ("wait", "progress"):
+                for raw in job.get("paths") or []:
+                    busy.add(str(Path(raw)))
+        months = _cfg_int(self.cfg, "file_keep_months", 3)
+        removed = files.purge_older(root, months, busy)
+        limit_gb = _cfg_int(self.cfg, "folder_warn_gb", 5)
+        total = files.folder_size(root)
+        warn = False
+        if limit_gb > 0:
+            limit = limit_gb * 1024 * 1024 * 1024
+            over = total >= limit
+            if not over:
+                if self.cfg.get("folder_warn_over"):
+                    self.cfg["folder_warn_over"] = False
+                    self.cfg.save()
+            elif not (self.cfg.get("folder_warn_over") and int(self.cfg.get("folder_warn_gb_sent") or 0) == limit_gb):
+                self.cfg["folder_warn_over"] = True
+                self.cfg["folder_warn_gb_sent"] = limit_gb
+                self.cfg.save()
+                warn = True
+        notes = []
+        if removed:
+            notes.append(f"Удалены файлы старше {months} мес.: {removed}.")
+        if warn:
+            notes.append(f"Папка сохранения заняла {files.human_size(total)}. Порог — {limit_gb} ГБ.")
+        if not notes:
+            return
+        title = "Папка сохранения заполнена" if warn else "Bimoid"
+        text = " ".join(notes)
+        if self.tray is not None:
+            kind = QSystemTrayIcon.Warning if warn else QSystemTrayIcon.Information
+            self.tray.showMessage(title, text, kind, 8000)
+        else:
+            self.flash(text)
 
     def _downloads(self) -> Path:
         custom = (self.cfg.get("download_dir") or "").strip()
@@ -1549,8 +1645,9 @@ class App(QObject):
             if image.isNull():
                 self.flash("Не удалось снять экран")
                 return
-            folder = Path(tempfile.mkdtemp(prefix="bimoid-shot-"))
-            path = folder / time.strftime("Снимок-%Y%m%d-%H%M%S.png")
+            folder = self._downloads()
+            folder.mkdir(parents=True, exist_ok=True)
+            path = files.place(folder, time.strftime("Снимок-%Y%m%d-%H%M%S.png"))
             if not image.save(str(path), "PNG"):
                 self.flash("Не удалось записать снимок")
                 return
@@ -1780,9 +1877,59 @@ class App(QObject):
             self.login_win.autologin.setChecked(bool(self.cfg.get("autologin")))
             self.roster.offline_action.setChecked(bool(self.cfg.get("show_offline", True)))
             self.roster.schedule()
+            self.maintain_downloads()
 
     def open_about(self):
-        AboutDialog(self.roster).exec_()
+        AboutDialog(self.roster, lambda: self.check_updates(True)).exec_()
+
+    def check_updates(self, manual: bool = True):
+        if self._update_busy:
+            return
+        self._update_busy = True
+
+        def work():
+            try:
+                info = updates.latest()
+            except Exception:
+                info = {"tag": "", "url": updates.PAGE, "error": "Не удалось связаться с GitHub"}
+            info["manual"] = bool(manual)
+            self.update_events.put(("update_result", info))
+
+        threading.Thread(target=work, name="bimoid-update", daemon=True).start()
+
+    def ev_update_result(self, info: dict):
+        self._update_busy = False
+        if self.quitting:
+            return
+        manual = bool(info.get("manual"))
+        tag = info.get("tag") or ""
+        url = info.get("url") or updates.PAGE
+        found = updates.newer(tag, __version__)
+        if not manual and (info.get("error") or not found or self.cfg.get("update_seen") == tag):
+            return
+        if info.get("error"):
+            text = "Не удалось проверить обновление."
+            detail = "Откройте страницу релизов вручную."
+        elif found:
+            text = f"Доступна версия {tag}."
+            detail = f"Сейчас установлена {__version__}."
+        else:
+            text = f"Установлена последняя версия {__version__}."
+            detail = ""
+        parent = self.roster if self.roster.isVisible() else self.login_win
+        box = QMessageBox(parent)
+        box.setWindowTitle("Обновление")
+        box.setText(text)
+        if detail:
+            box.setInformativeText(detail)
+        open_btn = box.addButton("Страница релизов", QMessageBox.ActionRole)
+        box.addButton("Закрыть", QMessageBox.RejectRole)
+        box.exec_()
+        if found and tag:
+            self.cfg["update_seen"] = tag
+            self.cfg.save()
+        if box.clickedButton() is open_btn:
+            QDesktopServices.openUrl(QUrl(url))
 
     # ---------- уведомления и значок у часов
 
@@ -1828,6 +1975,7 @@ class App(QObject):
             act = status.addAction(status_dot(code), title)
             act.triggered.connect(lambda _c=False, s=code: self.set_status(s))
         menu.addSeparator()
+        menu.addAction("Проверить обновление…", lambda: self.check_updates(True))
         menu.addAction("Настройки…", self.open_settings)
         menu.addAction("Выход", self.quit)
         tray.setContextMenu(menu)
@@ -1850,11 +1998,26 @@ class App(QObject):
         else:
             self.reveal()
 
+    def _tray_frame(self):
+        if self.tray is None or self.unread_total() <= 0:
+            self.tray_pulse.stop()
+            return
+        self._tray_phase = (self._tray_phase + 1) % 28
+        pulse = (1.0 - math.cos(self._tray_phase * 2.0 * math.pi / 28.0)) / 2.0
+        self.tray.setIcon(tray_icon(self.unread_total(), self.state == "online", pulse))
+
     def refresh_tray(self):
         unread = self.unread_total()
         online = self.state == "online"
         if self.tray:
-            self.tray.setIcon(app_icon(unread, online))
+            if unread:
+                if not self.tray_pulse.isActive():
+                    self._tray_phase = 0
+                    self.tray_pulse.start()
+                    self._tray_frame()
+            else:
+                self.tray_pulse.stop()
+                self.tray.setIcon(app_icon(0, online))
             status = STATUS_TITLES.get(self.my_status, "В сети") if online else {"connecting": "подключение…", "reconnecting": "нет связи"}.get(self.state, "не в сети")
             tip = f"Bimoid — {status}"
             if unread:

@@ -24,6 +24,7 @@ SELECT = "#E6F0FD"
 FIELD = "#F1F4F8"
 CHIP = "#E9EEF4"
 PRESS = "#E3EAF2"
+HEAD_H = 80
 
 STATUS_COLORS = {
     "online": "#2FB36B",

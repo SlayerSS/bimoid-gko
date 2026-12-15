@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import calendar
 import os
 import queue
 import socket
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from bimoid_gko import protocol as P
@@ -40,6 +42,62 @@ def human_size(n: int) -> str:
             return f"{text} {unit}"
         value /= 1024
     return f"{int(n)} Б"
+
+
+def months_ago(months: int) -> float:
+    now = datetime.now()
+    month = now.month - int(months)
+    year = now.year
+    while month <= 0:
+        month += 12
+        year -= 1
+    day = min(now.day, calendar.monthrange(year, month)[1])
+    return datetime(year, month, day, now.hour, now.minute, now.second).timestamp()
+
+
+def folder_files(root: Path):
+    if not root.is_dir():
+        return
+    for path in root.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        yield path
+
+
+def folder_size(root: Path) -> int:
+    total = 0
+    for path in folder_files(root):
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def purge_older(root: Path, months: int, keep: set[str] | None = None) -> int:
+    """Удаляет файлы старше указанного числа месяцев. Корень папки не трогает."""
+    if months <= 0 or not root.is_dir():
+        return 0
+    busy = keep or set()
+    cutoff = months_ago(months)
+    removed = 0
+    for path in list(folder_files(root)):
+        if str(path) in busy:
+            continue
+        try:
+            if path.stat().st_mtime >= cutoff:
+                continue
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    dirs = [path for path in root.rglob("*") if path.is_dir() and not path.is_symlink()]
+    for path in sorted(dirs, key=lambda item: len(item.parts), reverse=True):
+        try:
+            path.rmdir()
+        except OSError:
+            continue
+    return removed
 
 
 def safe_name(name: str) -> str:

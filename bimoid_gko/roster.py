@@ -197,9 +197,11 @@ class RosterWindow(QMainWindow):
 
         head = QFrame()
         head.setObjectName("bar")
+        head.setFixedHeight(theme.HEAD_H)
+        self.head = head
         head_lay = QHBoxLayout(head)
         self.head_lay = head_lay
-        head_lay.setContentsMargins(14, 12, 10, 12)
+        head_lay.setContentsMargins(14, 10, 10, 10)
         head_lay.setSpacing(10)
         self.me_pic = QLabel()
         self.me_pic.setFixedSize(44, 44)
@@ -249,6 +251,7 @@ class RosterWindow(QMainWindow):
         self.offline_action.toggled.connect(self.toggle_offline)
         menu.addAction(self.offline_action)
         menu.addAction("Настройки…", app.open_settings)
+        menu.addAction("Проверить обновление…", lambda: app.check_updates(True))
         menu.addAction("О программе", app.open_about)
         menu.addSeparator()
         menu.addAction("Выйти из учётной записи", app.logout)
@@ -256,8 +259,8 @@ class RosterWindow(QMainWindow):
         self.menu_btn.setMenu(menu)
         head_lay.addWidget(self.me_pic)
         head_lay.addWidget(self.names_box, 1)
-        head_lay.addWidget(self.fold_btn, 0, Qt.AlignTop)
-        head_lay.addWidget(self.menu_btn, 0, Qt.AlignTop)
+        head_lay.addWidget(self.fold_btn, 0, Qt.AlignVCenter)
+        head_lay.addWidget(self.menu_btn, 0, Qt.AlignVCenter)
         col.addWidget(head)
 
         self.banner = QFrame()
@@ -349,12 +352,37 @@ class RosterWindow(QMainWindow):
         self._joined = joined
         self.stage.setVisible(joined)
         if joined:
+            self.setMaximumWidth(16777215)
             self.setMinimumSize(860 if self.rail else 900, 560)
-            if self.width() < 900:
+            self._apply_widths()
+            if self.width() < 980:
                 self.resize(1100, max(self.height(), 700))
         else:
-            self.setMinimumSize(320, 480)
-        self._apply_widths()
+            self.fit_column()
+
+    def fit_column(self):
+        """Отдельное окно списка: узкая колонка, без пустой правой части."""
+        self.stage.setVisible(False)
+        screen = self.screen()
+        avail = screen.availableGeometry() if screen is not None else None
+        if self.rail:
+            self.setMinimumSize(72, 480)
+            self.setMaximumWidth(96)
+            height = max(self.height(), 640)
+            if avail is not None:
+                height = min(height, avail.height() - 24)
+            if self.width() > 120:
+                self.resize(84, max(480, height))
+            return
+        self.setMinimumSize(320, 520)
+        self.setMaximumWidth(440)
+        self.panel.setMinimumWidth(300)
+        self.panel.setMaximumWidth(440)
+        if self.width() > 480 or self.width() < 300 or self.height() < 480:
+            height = max(self.height(), 680)
+            if avail is not None:
+                height = min(height, avail.height() - 24)
+            self.resize(380, max(520, height))
 
     def restyle(self):
         self.search.setStyleSheet(
@@ -376,6 +404,8 @@ class RosterWindow(QMainWindow):
         self.fold_btn.setToolTip("Развернуть список" if self.rail else "Свернуть до кружков")
         self.banner.setVisible(bool(self.banner_text.text()) and not self.rail)
         if self.rail:
+            self.head.setMinimumHeight(0)
+            self.head.setMaximumHeight(16777215)
             self.head_lay.setDirection(QBoxLayout.TopToBottom)
             self.head_lay.setContentsMargins(0, 10, 0, 8)
             self.head_lay.setSpacing(6)
@@ -387,8 +417,9 @@ class RosterWindow(QMainWindow):
             for widget in (self.me_pic, self.fold_btn, self.menu_btn):
                 self.head_lay.setAlignment(widget, Qt.AlignHCenter)
         else:
+            self.head.setFixedHeight(theme.HEAD_H)
             self.head_lay.setDirection(QBoxLayout.LeftToRight)
-            self.head_lay.setContentsMargins(14, 12, 10, 12)
+            self.head_lay.setContentsMargins(14, 10, 10, 10)
             self.head_lay.setSpacing(10)
             self.menu_btn.setStyleSheet("QToolButton { font-size: 15pt; padding: 4px 10px; }")
             self.fold_btn.setStyleSheet("")
@@ -396,8 +427,8 @@ class RosterWindow(QMainWindow):
                 button.setMinimumSize(0, 0)
                 button.setMaximumSize(16777215, 16777215)
             self.head_lay.setAlignment(self.me_pic, Qt.AlignVCenter)
-            self.head_lay.setAlignment(self.fold_btn, Qt.AlignTop)
-            self.head_lay.setAlignment(self.menu_btn, Qt.AlignTop)
+            self.head_lay.setAlignment(self.fold_btn, Qt.AlignVCenter)
+            self.head_lay.setAlignment(self.menu_btn, Qt.AlignVCenter)
         self._apply_widths()
         if save:
             self.app.cfg["roster_rail"] = self.rail
@@ -548,7 +579,7 @@ class RosterWindow(QMainWindow):
             self.app.cfg.save()
             self.schedule()
             return
-        if self._joined and item.data(0, ROLE_KIND) == "c":
+        if item.data(0, ROLE_KIND) == "c":
             self.app.open_chat(item.data(0, ROLE_KEY))
 
     def activated(self, item, _col):

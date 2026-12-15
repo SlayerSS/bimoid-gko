@@ -586,15 +586,16 @@ class FileBubble(QWidget):
         page.lineTo(left, top + radius)
         page.quadTo(left, top, left + radius, top)
         page.closeSubpath()
-        # На синем пузыре лист сплошной: синий не должен просвечивать.
-        painter.setBrush(QColor("#FFFFFF") if mine else Qt.NoBrush)
-        edge = QColor("#D7DEE6") if mine else ink
-        painter.setPen(QPen(edge, 1.35 if mine else 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        # На синем и на тёмном пузыре лист сплошной: фон не должен просвечивать.
+        solid = mine or theme.THEIRS != "#FFFFFF"
+        painter.setBrush(QColor("#FFFFFF") if solid else Qt.NoBrush)
+        edge = QColor("#D7DEE6") if solid else ink
+        painter.setPen(QPen(edge, 1.35 if solid else 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         painter.drawPath(page)
         painter.setBrush(Qt.NoBrush)
         painter.drawLine(QPointF(right - fold, top + 1), QPointF(right - fold, top + fold))
         painter.drawLine(QPointF(right - fold, top + fold), QPointF(right - 1, top + fold))
-        painter.setPen(QPen(accent if mine else ink, 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setPen(QPen(accent if solid else ink, 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         _file_glyph(painter, kind, left, top + fold - 2, right)
         painter.setClipPath(page)
         painter.setPen(Qt.NoPen)
@@ -860,8 +861,9 @@ class ChatPage(QWidget):
 
         head = QFrame()
         head.setObjectName("bar")
+        head.setFixedHeight(theme.HEAD_H)
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(16, 10, 10, 10)
+        hl.setContentsMargins(16, 8, 10, 8)
         hl.setSpacing(12)
         self.pic = QLabel()
         self.pic.setFixedSize(42, 42)
@@ -1030,7 +1032,9 @@ class ChatPage(QWidget):
         self.draft_timer.timeout.connect(self.stash_draft)
         saved = (self.app.cfg.get("drafts") or {}).get(self._draft_id())
         if saved:
+            self.input.blockSignals(True)
             self.input.set_message(saved)
+            self.input.blockSignals(False)
         self._sync_send()
         QShortcut(QKeySequence("Ctrl+F"), self, self._toggle_find)
         QShortcut(QKeySequence("Escape"), self.find_bar, self.find_bar.hide)
@@ -1443,6 +1447,28 @@ class ChatWindow(QMainWindow):
     def set_tabbar(self, visible: bool):
         self.tabs.tabBar().setVisible(visible)
 
+    def fit_beside(self, roster):
+        """Окно переписки справа от списка, не уже своего минимума."""
+        self.setMinimumSize(680, 520)
+        screen = self.screen() or roster.screen()
+        avail = screen.availableGeometry() if screen is not None else None
+        if self.width() < 680 or self.height() < 520:
+            height = 700
+            if avail is not None:
+                height = min(height, avail.height() - 32)
+            self.resize(820, max(520, height))
+        geo = self.frameGeometry()
+        roster_geo = roster.frameGeometry()
+        offscreen = avail is not None and not avail.contains(geo.center())
+        covers = roster_geo.intersects(geo) and geo.left() < roster_geo.right() - 24
+        if offscreen or covers or geo.width() < 680:
+            x = roster_geo.right() + 12
+            y = roster_geo.top()
+            if avail is not None:
+                x = min(max(avail.left() + 8, x), max(avail.left() + 8, avail.right() - self.width() - 8))
+                y = min(max(avail.top() + 8, y), max(avail.top() + 8, avail.bottom() - self.height() - 8))
+            self.move(x, y)
+
     def close_page(self, page):
         idx = self.tabs.indexOf(page)
         if idx >= 0:
@@ -1453,16 +1479,10 @@ class ChatWindow(QMainWindow):
         if focus:
             self.tabs.setCurrentWidget(page)
             if self.app.joined:
-                self.app.roster.show()
-                self.app.roster.raise_()
-                self.app.roster.activateWindow()
+                self.app.present(self.app.roster)
                 page.input.setFocus()
                 return page
-            if self.isMinimized():
-                self.showNormal()
-            self.show()
-            self.raise_()
-            self.activateWindow()
+            self.app.present(self)
             page.input.setFocus()
         return page
 

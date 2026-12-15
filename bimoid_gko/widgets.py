@@ -401,6 +401,26 @@ def app_icon(badge: int = 0, online: bool = True) -> QIcon:
     return icon
 
 
+def tray_icon(badge: int, online: bool, pulse: float) -> QIcon:
+    """Значок у часов: при непрочитанных слегка дышит размером."""
+    pulse = max(0.0, min(1.0, float(pulse)))
+    icon = QIcon()
+    for size in (22, 24, 32, 48, 64):
+        canvas = QPixmap(size, size)
+        canvas.fill(Qt.transparent)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        scale = 0.76 + 0.24 * pulse
+        side = size * scale
+        offset = (size - side) / 2.0
+        source = app_pixmap(size, badge, online)
+        painter.drawPixmap(QRectF(offset, offset, side, side), source, QRectF(0, 0, size, size))
+        painter.end()
+        icon.addPixmap(canvas)
+    return icon
+
+
 def short_time(ts: float) -> str:
     moment = datetime.fromtimestamp(int(ts))
     today = date.today()
