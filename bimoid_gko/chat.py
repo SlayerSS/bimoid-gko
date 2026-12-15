@@ -7,8 +7,24 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QByteArray, QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSize, Qt, QTimer, QUrl
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QPixmap, QTextCursor, QTextDocument, QTextImageFormat, QTextOption
+from PyQt5.QtCore import QByteArray, QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QUrl
+from PyQt5.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRegion,
+    QTextCursor,
+    QTextDocument,
+    QTextImageFormat,
+    QTextOption,
+)
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
@@ -33,7 +49,7 @@ from PyQt5.QtWidgets import (
 )
 
 from bimoid_gko import emoji, files, theme
-from bimoid_gko.widgets import app_icon, avatar, day_title, message_checks, status_dot
+from bimoid_gko.widgets import ICON_CLIP, ICON_SHOT, ICON_SMILE, app_icon, avatar, day_title, message_checks, status_dot, stroke_icon
 
 GROUP_GAP = 300
 BUBBLE_MAX = 440
@@ -183,6 +199,39 @@ class Composer(QTextEdit):
         super().insertFromMimeData(source)
 
 
+def _smile_pixmap(path, size: int) -> QPixmap:
+    source = QPixmap(str(path))
+    if source.isNull():
+        return source
+    app = QApplication.instance()
+    ratio = max(1.0, float(app.devicePixelRatio())) if app is not None else 1.0
+    pixels = max(1, int(round(size * ratio)))
+    if source.width() != pixels or source.height() != pixels:
+        source = source.scaled(pixels, pixels, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    source.setDevicePixelRatio(ratio)
+    return source
+
+
+class SmileView(QWidget):
+    """Один смайл с прозрачным фоном, без белой подложки."""
+
+    def __init__(self, path, size: int):
+        super().__init__()
+        self.setFixedSize(size, size)
+        self.setAutoFillBackground(False)
+        self.pix = _smile_pixmap(path, size)
+
+    def paintEvent(self, event):
+        if self.pix.isNull():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        ratio = self.pix.devicePixelRatio() or 1.0
+        width = self.pix.width() / ratio
+        height = self.pix.height() / ratio
+        painter.drawPixmap(int((self.width() - width) / 2), int((self.height() - height) / 2), self.pix)
+
+
 class Bubble(QWidget):
     def __init__(self, page, record: dict, compact: bool):
         super().__init__()
@@ -243,15 +292,24 @@ class Bubble(QWidget):
 
     def restyle(self):
         mine = self.mine
-        self.frame.setStyleSheet(
-            "QFrame#bubble { background: %s; border: %s; border-radius: 16px; }"
-            "QLabel { background: transparent; border: none; }"
-            % (theme.MINE if mine else theme.THEIRS, "none" if mine else f"1px solid {theme.LINE}")
-        )
+        alone = emoji.lone_files(self.raw)
+        self._plain = bool(alone) and len(alone) <= 3
+        if self._plain:
+            self.frame.setStyleSheet(
+                "QFrame#bubble { background: transparent; border: none; }"
+                "QLabel { background: transparent; border: none; }"
+            )
+            self.frame.layout().setContentsMargins(0, 0, 0, 0)
+        else:
+            self.frame.setStyleSheet(
+                "QFrame#bubble { background: %s; border: %s; border-radius: 16px; }"
+                "QLabel { background: transparent; border: none; }"
+                % (theme.MINE if mine else theme.THEIRS, "none" if mine else f"1px solid {theme.LINE}")
+            )
+            self.frame.layout().setContentsMargins(13, 8, 13, 6)
         link = "#FFFFFF" if mine else theme.ACCENT
         self.body.setStyleSheet(f"color: {'#FFFFFF' if mine else theme.TEXT};")
-        alone = emoji.lone_files(self.raw)
-        if alone and len(alone) <= 3:
+        if self._plain:
             self._show_alone(alone)
         else:
             self.lone.hide()
@@ -262,9 +320,12 @@ class Bubble(QWidget):
             self.body.setMinimumWidth(min(BUBBLE_MAX, widest + 4))
             html_text = emoji.render(self.raw, 16).replace("<a ", f'<a style="color:{link};" ')
             self.body.setText(html_text)
-        self.stamp.setStyleSheet(f"color: {'#D6E6FB' if mine else theme.MUTED}; font-size: 8pt;")
+        if self._plain:
+            self.stamp.setStyleSheet(f"color: {theme.MUTED}; font-size: 8pt; background: transparent;")
+        else:
+            self.stamp.setStyleSheet(f"color: {'#D6E6FB' if mine else theme.MUTED}; font-size: 8pt;")
         if self.mark is not None:
-            self.mark.setPixmap(message_checks(self.done))
+            self.mark.setPixmap(message_checks(self.done, "#8AA0B8" if self._plain else "#D6E6FB"))
 
     def _show_alone(self, files: list[str]):
         size = (72, 64, 56)[len(files) - 1]
@@ -277,13 +338,7 @@ class Bubble(QWidget):
             path = emoji.path_for(filename)
             if not path.is_file():
                 continue
-            label = QLabel()
-            pix = QPixmap(str(path))
-            if not pix.isNull() and pix.width() != size:
-                pix = pix.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            label.setPixmap(pix)
-            label.setFixedSize(size, size)
-            self.lone_lay.addWidget(label)
+            self.lone_lay.addWidget(SmileView(path, size))
         self.body.hide()
         self.body.setMinimumWidth(0)
         self.lone.show()
@@ -292,7 +347,7 @@ class Bubble(QWidget):
         self.done = True
         self.record["delivered"] = True
         if self.mark is not None:
-            self.mark.setPixmap(message_checks(True))
+            self.mark.setPixmap(message_checks(True, "#8AA0B8" if self._plain else "#D6E6FB"))
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
@@ -300,6 +355,40 @@ class Bubble(QWidget):
         menu.addAction("Копировать", lambda: QApplication.clipboard().setText(self.raw))
         menu.addAction("Удалить у себя", lambda: self.page.delete_local(self))
         menu.exec_(event.globalPos())
+
+
+def _file_accent(ext: str, pending: bool) -> str:
+    if pending:
+        return "#8E9BA8"
+    key = (ext or "").lower()
+    groups = {
+        "#2F80ED": ("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"),
+        "#E24B4B": ("pdf",),
+        "#E39B2B": ("zip", "rar", "7z", "tar", "gz"),
+        "#3B6FD8": ("doc", "docx", "rtf", "odt", "txt"),
+        "#1F8A4C": ("xls", "xlsx", "csv", "ods"),
+        "#9B59D0": ("mp3", "wav", "ogg", "flac"),
+        "#D4537E": ("mp4", "mov", "avi", "mkv", "webm"),
+    }
+    for color, names in groups.items():
+        if key in names:
+            return color
+    return "#5C6B7C"
+
+
+def _file_title(name: str, metrics: QFontMetrics, width: int) -> str:
+    if metrics.horizontalAdvance(name) <= width:
+        return name
+    if "." in name and not name.startswith("."):
+        stem, ext = name.rsplit(".", 1)
+        tail = "…" + ext
+        tail_w = metrics.horizontalAdvance(tail)
+        if tail_w < width:
+            keep = stem
+            while keep and metrics.horizontalAdvance(keep) + tail_w > width:
+                keep = keep[:-1]
+            return (keep or stem[:1]) + tail
+    return metrics.elidedText(name, Qt.ElideMiddle, width)
 
 
 class FileBubble(QWidget):
@@ -367,27 +456,51 @@ class FileBubble(QWidget):
         self.apply(record)
 
     def _badge(self, ext: str, mine: bool, phase: str, pending: bool = False):
-        pm = QPixmap(48, 48)
+        """Лист с загнутым углом, а не цветной квадрат."""
+        app = QApplication.instance()
+        ratio = max(1.0, float(app.devicePixelRatio())) if app is not None else 1.0
+        side = 48
+        pm = QPixmap(max(1, int(side * ratio)), max(1, int(side * ratio)))
+        pm.setDevicePixelRatio(ratio)
         pm.fill(Qt.transparent)
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.Antialiasing)
-        fill = QColor("#FFFFFF") if mine else QColor(theme.BRAND)
-        ink = QColor(theme.BRAND) if mine else QColor("#FFFFFF")
-        if pending:
-            fill = QColor("#8E9BA8")
-            ink = QColor("#FFFFFF")
-        elif phase == "error":
-            fill = QColor("#C10413")
-            ink = QColor("#FFFFFF")
+        accent = _file_accent(ext, pending)
+        left, top, right, bottom, fold, radius = 8, 4, 40, 44, 11, 3.5
+        page = QPainterPath()
+        page.moveTo(left + radius, top)
+        page.lineTo(right - fold, top)
+        page.lineTo(right - fold, top + fold)
+        page.lineTo(right, top + fold)
+        page.lineTo(right, bottom - radius)
+        page.quadTo(right, bottom, right - radius, bottom)
+        page.lineTo(left + radius, bottom)
+        page.quadTo(left, bottom, left, bottom - radius)
+        page.lineTo(left, top + radius)
+        page.quadTo(left, top, left + radius, top)
+        page.closeSubpath()
+        painter.setPen(QPen(QColor("#E3EAF2"), 1))
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawPath(page)
+        flap = QPainterPath()
+        flap.moveTo(right - fold, top + 0.6)
+        flap.lineTo(right - 0.4, top + fold)
+        flap.lineTo(right - fold, top + fold)
+        flap.closeSubpath()
         painter.setPen(Qt.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(0, 0, 48, 48, 12, 12)
+        painter.setBrush(QColor("#E4EAF1"))
+        painter.drawPath(flap)
+        painter.setClipPath(page)
+        painter.setBrush(QColor(accent))
+        painter.drawRect(int(left), int(bottom - 15), int(right - left + 2), 18)
+        painter.setClipping(False)
+        label = (ext or "FILE")[:4]
         font = QFont(painter.font())
         font.setBold(True)
-        font.setPointSizeF(8 if len(ext) > 3 else 9)
+        font.setPointSizeF(6.2 if len(label) > 3 else 7.2)
         painter.setFont(font)
-        painter.setPen(ink)
-        painter.drawText(pm.rect(), Qt.AlignCenter, ext or "FILE")
+        painter.setPen(QColor("#FFFFFF"))
+        painter.drawText(QRectF(left, bottom - 15, right - left, 15), Qt.AlignCenter, label)
         painter.end()
         self.badge.setPixmap(pm)
 
@@ -420,7 +533,7 @@ class FileBubble(QWidget):
         self.title.setStyleSheet(f"font-weight: 600; color: {ink}; background: transparent;")
         self.detail.setStyleSheet(f"color: {muted}; font-size: 8.5pt; background: transparent;")
         metrics = QFontMetrics(self.title.font())
-        self.title.setText(metrics.elidedText(name, Qt.ElideMiddle, 210))
+        self.title.setText(_file_title(name, metrics, 210))
         size = int(record.get("size") or 0)
         size_text = files.human_size(size) if size else ""
         paths = [path for path in (record.get("paths") or []) if path]
@@ -455,35 +568,42 @@ class FileBubble(QWidget):
             self.app.file_menu(self.fid, event.globalPos())
 
 
-class EmojiBox(QFrame):
-    """Смайлы штатного Bimoid. В текст вставляется код, собеседник видит ту же картинку."""
+class EmojiBox(QWidget):
+    """Панель смайлов над кнопкой. Углы окна прозрачные, картинки без подложки."""
+
+    PAD = (8, 8, 8, 14)
 
     def __init__(self, composer):
-        super().__init__(composer.window(), Qt.Popup | Qt.FramelessWindowHint)
+        super().__init__(None, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.composer = composer
-        self.setFixedSize(360, 280)
-        self.setStyleSheet(
-            f"QFrame {{ background: {theme.SURFACE}; border: 1px solid {theme.LINE}; border-radius: 16px; }}"
-            "QToolButton { border: none; border-radius: 8px; background: transparent; }"
-            f"QToolButton:hover {{ background: {theme.HOVER}; }}"
-        )
+        composer.destroyed.connect(self.close)
+        self.setFixedSize(376, 304)
         self.preview = QLabel(self)
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setFixedSize(84, 84)
+        self.preview.setAutoFillBackground(False)
         self.preview.setStyleSheet(
             f"QLabel {{ background: {theme.SURFACE}; border: 1px solid {theme.LINE}; border-radius: 20px; }}"
         )
+        mask = QPainterPath()
+        mask.addRoundedRect(0, 0, 84, 84, 20, 20)
+        self.preview.setMask(QRegion(mask.toFillPolygon().toPolygon()))
         self.preview.hide()
         self._preview_hide = QTimer(self)
         self._preview_hide.setSingleShot(True)
         self._preview_hide.setInterval(70)
         self._preview_hide.timeout.connect(self.preview.hide)
+        left, top, right, bottom = self.PAD
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(left + 6, top + 6, right + 6, bottom + 6)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         body = QWidget()
+        body.setStyleSheet("background: transparent;")
         grid = QGridLayout(body)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(2)
@@ -497,9 +617,13 @@ class EmojiBox(QFrame):
             button = QToolButton()
             button.setAutoRaise(True)
             button.setFixedSize(40, 40)
-            button.setIconSize(QSize(26, 26))
+            button.setIconSize(QSize(28, 28))
             button.setToolTip(code)
-            picture = QPixmap(str(emoji.path_for(filename)))
+            button.setStyleSheet(
+                "QToolButton { background: transparent; border: none; border-radius: 8px; }"
+                f"QToolButton:hover {{ background: {theme.HOVER}; }}"
+            )
+            picture = _smile_pixmap(emoji.path_for(filename), 28)
             if not picture.isNull():
                 button.setIcon(QIcon(picture))
             else:
@@ -510,6 +634,18 @@ class EmojiBox(QFrame):
             grid.addWidget(button, n // 8, n % 8)
         self.scroll.setWidget(body)
         root.addWidget(self.scroll, 1)
+
+    def paintEvent(self, event):
+        left, top, right, bottom = self.PAD
+        card = self.rect().adjusted(left, top, -right, -bottom)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(16, 32, 48, 40))
+        painter.drawRoundedRect(card.adjusted(0, 3, 0, 4), 18, 18)
+        painter.setBrush(QColor(theme.SURFACE))
+        painter.setPen(QPen(QColor(theme.LINE), 1))
+        painter.drawRoundedRect(card, 16, 16)
 
     def _pick(self, code: str):
         self.composer.insert_smile(code)
@@ -529,24 +665,19 @@ class EmojiBox(QFrame):
         return super().eventFilter(obj, event)
 
     def _show_preview(self, button):
-        path = emoji.path_for(button.property("file") or "")
-        pix = QPixmap(str(path))
+        pix = _smile_pixmap(emoji.path_for(button.property("file") or ""), 64)
         if pix.isNull():
             return
-        pix = pix.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        fresh = not self.preview.isVisible()
         self.preview.setPixmap(pix)
         top = button.mapTo(self, QPoint(0, 0))
         x = top.x() + button.width() // 2 - self.preview.width() // 2
         y = top.y() - self.preview.height() - 6
-        if y < 4:
+        if y < self.PAD[1] + 4:
             y = top.y() + button.height() + 6
-        x = max(4, min(x, self.width() - self.preview.width() - 4))
+        x = max(self.PAD[0] + 4, min(x, self.width() - self.PAD[2] - self.preview.width() - 4))
         self.preview.move(x, y)
         self.preview.show()
         self.preview.raise_()
-        if fresh:
-            _fade(self.preview, 120)
 
     def hideEvent(self, event):
         self.preview.hide()
@@ -700,33 +831,41 @@ class ChatPage(QWidget):
         fl = QHBoxLayout(foot)
         fl.setContentsMargins(8, 6, 10, 8)
         fl.setSpacing(4)
-        self.attach = QPushButton("📎")
+        self.attach = QToolButton()
         self.attach.setObjectName("flat")
+        self.attach.setAutoRaise(True)
         self.attach.setFixedSize(QSize(36, 36))
+        self.attach.setIconSize(QSize(22, 22))
+        self.attach.setCursor(Qt.PointingHandCursor)
         self.attach.setToolTip("Отправить файл")
         self.attach.clicked.connect(lambda: self.app.send_files(self.key))
-        self.shot = QPushButton("▣")
+        self.shot = QToolButton()
         self.shot.setObjectName("flat")
+        self.shot.setAutoRaise(True)
         self.shot.setFixedSize(QSize(36, 36))
-        self.shot.setToolTip("Отправить снимок экрана")
+        self.shot.setIconSize(QSize(22, 22))
+        self.shot.setCursor(Qt.PointingHandCursor)
+        self.shot.setToolTip("Снимок экрана: область или весь экран")
         self.shot.clicked.connect(lambda: self.app.send_screenshot(self.key))
         self.pill = QFrame()
         self.pill.setObjectName("composer")
         pill = QHBoxLayout(self.pill)
         pill.setContentsMargins(2, 0, 2, 0)
         pill.setSpacing(0)
-        self.smile = QPushButton("☺")
+        self.smile = QToolButton()
         self.smile.setObjectName("flat")
+        self.smile.setAutoRaise(True)
         self.smile.setFixedSize(QSize(34, 34))
+        self.smile.setIconSize(QSize(22, 22))
         self.smile.setToolTip("Смайл")
         self.smile.setCursor(Qt.PointingHandCursor)
-        self.smile.clicked.connect(self._emojis)
+        self.smile.clicked.connect(lambda: self._emojis(True))
         self.smile.installEventFilter(self)
         self._emoji_box = None
         self._emoji_open = QTimer(self)
         self._emoji_open.setSingleShot(True)
         self._emoji_open.setInterval(80)
-        self._emoji_open.timeout.connect(self._emojis)
+        self._emoji_open.timeout.connect(lambda: self._emojis(False))
         self.input = Composer(self)
         self.input.textChanged.connect(self._typing)
         self.input.textChanged.connect(self._sync_send)
@@ -871,6 +1010,9 @@ class ChatPage(QWidget):
         self.pill.setStyleSheet(
             f"QFrame#composer {{ background: {theme.FIELD}; border: none; border-radius: 20px; }}"
         )
+        self.attach.setIcon(stroke_icon(ICON_CLIP, 22, theme.MUTED))
+        self.shot.setIcon(stroke_icon(ICON_SHOT, 22, theme.MUTED))
+        self.smile.setIcon(stroke_icon(ICON_SMILE.format(color=theme.MUTED), 22, theme.MUTED))
         self.input.restyle()
 
     def _sync_send(self):
@@ -940,26 +1082,38 @@ class ChatPage(QWidget):
                 self._emoji_open.stop()
         return super().eventFilter(obj, event)
 
-    def _emojis(self):
+    def _emojis(self, toggle=False):
         if self._emoji_box is None:
             self._emoji_box = EmojiBox(self.input)
         box = self._emoji_box
         if box.isVisible():
+            if toggle:
+                box.hide()
             return
-        point = self.smile.mapToGlobal(self.smile.rect().topLeft())
         box.adjustSize()
-        end = QPoint(point.x(), point.y() - box.height() - 4)
-        box.move(end.x(), end.y() + 12)
+        left, _top, right, bottom = EmojiBox.PAD
+        anchor = self.smile.mapToGlobal(QPoint(self.smile.width(), 0))
+        x = anchor.x() - (box.width() - right) + 4
+        y = anchor.y() - (box.height() - bottom) - 8
+        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            x = max(area.left() + 4, min(x, area.right() - box.width() - 4))
+            if y < area.top() + 4:
+                y = self.smile.mapToGlobal(QPoint(0, self.smile.height())).y() + 8
+            y = min(y, area.bottom() - box.height() - 4)
+        box.move(int(x), int(y))
         box.show()
+        box.move(int(x), int(y))
         box.raise_()
-        slide = QPropertyAnimation(box, b"pos", box)
-        slide.setDuration(160)
-        slide.setStartValue(QPoint(end.x(), end.y() + 12))
-        slide.setEndValue(end)
-        slide.setEasingCurve(QEasingCurve.OutCubic)
-        slide.start()
-        box._slide_anim = slide
-        _fade(box, 160)
+        box.setWindowOpacity(0.0)
+        fade = QPropertyAnimation(box, b"windowOpacity", box)
+        fade.setDuration(140)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        fade.setEasingCurve(QEasingCurve.OutCubic)
+        fade.start()
+        box._fade_anim = fade
 
     def load_history(self):
         person = self.person()

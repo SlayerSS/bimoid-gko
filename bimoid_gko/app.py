@@ -1526,28 +1526,37 @@ class App(QObject):
         if not self.session.ft_enabled:
             QMessageBox.information(self.chat, "Bimoid", "Сервер отключил передачу файлов.")
             return
-        window = self.chat.window()
-        self._shooting = True
-        window.hide()
+        from bimoid_gko.chat import EmojiBox
+        from bimoid_gko.shot import capture_screen
 
-        def shoot():
+        for widget in QApplication.topLevelWidgets():
+            if isinstance(widget, EmojiBox) and widget.isVisible():
+                widget.hide()
+        windows = []
+        for obj in (self.roster, self.chat):
+            if obj is None:
+                continue
+            window = obj.window()
+            if window is not None and window.isVisible() and window not in windows:
+                windows.append(window)
+        self._shooting = True
+        self._shot_ui = {}
+
+        def finish(image):
             self._shooting = False
-            screen = window.screen() or QApplication.primaryScreen()
-            pix = screen.grabWindow(0) if screen is not None else None
-            window.show()
-            window.raise_()
-            window.activateWindow()
-            if pix is None or pix.isNull():
+            if image is None:
+                return
+            if image.isNull():
                 self.flash("Не удалось снять экран")
                 return
             folder = Path(tempfile.mkdtemp(prefix="bimoid-shot-"))
             path = folder / time.strftime("Снимок-%Y%m%d-%H%M%S.png")
-            if not pix.save(str(path), "PNG"):
+            if not image.save(str(path), "PNG"):
                 self.flash("Не удалось записать снимок")
                 return
             self.send_paths(key, [path])
 
-        QTimer.singleShot(200, shoot)
+        capture_screen(windows, finish, self._shot_ui)
 
     def send_paths(self, key, paths):
         person = self.people.get(key)

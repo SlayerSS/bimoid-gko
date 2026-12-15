@@ -7,7 +7,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QByteArray, QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
@@ -152,6 +152,52 @@ def message_checks(delivered: bool, color: str = "#D6E6FB") -> QPixmap:
         tick(shift)
     painter.end()
     return pm
+
+
+ICON_CLIP = (
+    '<path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l8.57-8.57'
+    'A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'
+)
+ICON_SHOT = (
+    '<path d="M3 7V5a2 2 0 0 1 2-2h2"/>'
+    '<path d="M17 3h2a2 2 0 0 1 2 2v2"/>'
+    '<path d="M21 17v2a2 2 0 0 1-2 2h-2"/>'
+    '<path d="M7 21H5a2 2 0 0 1-2-2v-2"/>'
+)
+ICON_SMILE = (
+    '<circle cx="12" cy="12" r="8.6"/>'
+    '<path d="M8.2 14.1a4.2 4.2 0 0 0 7.6 0"/>'
+    '<circle cx="9" cy="10" r="1.05" fill="{color}" stroke="none"/>'
+    '<circle cx="15" cy="10" r="1.05" fill="{color}" stroke="none"/>'
+)
+_ICON_CACHE: dict = {}
+
+
+def stroke_icon(body: str, size: int = 22, color: str = "#6B7A88") -> QIcon:
+    """Тонкий контурный значок, как у скрепки в Telegram."""
+    app = QApplication.instance()
+    ratio = max(1.0, float(app.devicePixelRatio())) if app is not None else 1.0
+    key = (body, size, color, round(ratio, 2))
+    cached = _ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+        f"{body}</svg>"
+    )
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    picture = QPixmap(max(1, int(size * ratio)), max(1, int(size * ratio)))
+    picture.setDevicePixelRatio(ratio)
+    picture.fill(Qt.transparent)
+    if renderer.isValid():
+        painter = QPainter(picture)
+        painter.setRenderHint(QPainter.Antialiasing)
+        renderer.render(painter)
+        painter.end()
+    icon = QIcon(picture)
+    _ICON_CACHE[key] = icon
+    return icon
 
 
 def status_dot(status: int, size: int = 12) -> QIcon:
