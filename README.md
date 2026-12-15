@@ -1,6 +1,6 @@
 # Bimoid
 
-Клиент мессенджера для Red OS и Astra Linux. Версия 1.0.0.
+Клиент мессенджера для Red OS и Astra Linux. Версия 0.99-2.
 
 
 Программу можно использовать и распространять, если в копии указан автор: Slayer.
@@ -15,18 +15,18 @@
 
 ## Установка
 
-Двойной щелчок по [Bimoid-1.0.0-1.run](dist/Bimoid-1.0.0-1.run) открывает мастер: галочкой выбирается установка только себе или всем на компьютере.
+Двойной щелчок по Bimoid-0.99-2.run открывает мастер: галочкой выбирается установка только себе или всем на компьютере.
 
 Пакет для Red OS 8:
 
 ```
-sudo dnf install ./dist/bimoid-gko-1.0.0-1.red80.noarch.rpm
+sudo dnf install ./dist/bimoid-gko-0.99-2.red80.noarch.rpm
 ```
 
 Пакет для Astra Linux:
 
 ```
-sudo dpkg -i ./dist/bimoid-gko_1.0.0_all.deb
+sudo dpkg -i ./dist/bimoid-gko_0.99-2_all.deb
 sudo apt-get install -f
 ```
 

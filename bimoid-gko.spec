@@ -1,6 +1,6 @@
 Name:           bimoid-gko
-Version:        1.0.0
-Release:        1%{?dist}
+Version:        0.99
+Release:        2%{?dist}
 Summary:        Клиент Bimoid для Red OS и Astra Linux
 License:        LicenseRef-SlayerSS
 URL:            https://it.nojabrsk.info/
@@ -84,7 +84,7 @@ fi
 /etc/xdg/autostart/bimoid-gko.desktop
 
 %changelog
-* Tue Dec 15 2026 SlayerSS - 1.0.0-1
+* Tue Dec 15 2026 SlayerSS - 0.99-2
 - Снимок экрана отправляется в переписку одним щелчком
 - Пакет для Astra Linux
 * Mon Dec 14 2026 SlayerSS - 0.99-1
