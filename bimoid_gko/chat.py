@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QByteArray, QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QUrl
+from PyQt5.QtCore import QByteArray, QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QUrl
 from PyQt5.QtGui import (
     QColor,
     QFont,
@@ -19,6 +19,7 @@ from PyQt5.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QPolygonF,
     QRegion,
     QTextCursor,
     QTextDocument,
@@ -357,23 +358,120 @@ class Bubble(QWidget):
         menu.exec_(event.globalPos())
 
 
-def _file_accent(ext: str, pending: bool) -> str:
-    if pending:
-        return "#8E9BA8"
+_IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp", "bmp"}
+
+
+def _image_path(record: dict) -> str:
+    name = record.get("title") or ""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext not in _IMAGE_EXT:
+        return ""
+    for raw in record.get("paths") or []:
+        path = Path(raw)
+        if path.is_file() and path.suffix.lower().lstrip(".") in _IMAGE_EXT:
+            return str(path)
+    return ""
+
+
+def _image_preview(path: str, max_w: int = 280, max_h: int = 320) -> QPixmap:
+    source = QPixmap(path)
+    if source.isNull():
+        return source
+    app = QApplication.instance()
+    ratio = max(1.0, float(app.devicePixelRatio())) if app is not None else 1.0
+    source.setDevicePixelRatio(1.0)
+    fitted = source.scaled(int(max_w * ratio), int(max_h * ratio), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    fitted.setDevicePixelRatio(ratio)
+    width = fitted.width() / ratio
+    height = fitted.height() / ratio
+    canvas = QPixmap(fitted.size())
+    canvas.setDevicePixelRatio(ratio)
+    canvas.fill(Qt.transparent)
+    painter = QPainter(canvas)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform)
+    clip = QPainterPath()
+    clip.addRoundedRect(QRectF(0, 0, width, height), 16, 16)
+    painter.setClipPath(clip)
+    painter.drawPixmap(0, 0, fitted)
+    painter.end()
+    return canvas
+
+
+def _file_meta(ext: str, pending: bool) -> tuple[str, str, str]:
+    """Вид значка, цвет плашки и короткая подпись."""
     key = (ext or "").lower()
-    groups = {
-        "#2F80ED": ("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"),
-        "#E24B4B": ("pdf",),
-        "#E39B2B": ("zip", "rar", "7z", "tar", "gz"),
-        "#3B6FD8": ("doc", "docx", "rtf", "odt", "txt"),
-        "#1F8A4C": ("xls", "xlsx", "csv", "ods"),
-        "#9B59D0": ("mp3", "wav", "ogg", "flac"),
-        "#D4537E": ("mp4", "mov", "avi", "mkv", "webm"),
-    }
-    for color, names in groups.items():
+    short = (ext or "FILE")[:4].upper()
+    if pending:
+        return "file", "#8E9BA8", short
+    kinds = (
+        ("image", "#2F80ED", ("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "tif", "tiff", "heic")),
+        ("pdf", "#E24B4B", ("pdf",)),
+        ("archive", "#E39B2B", ("zip", "rar", "7z", "tar", "gz", "bz2", "xz")),
+        ("doc", "#3B6FD8", ("doc", "docx", "rtf", "odt")),
+        ("text", "#5C6B7C", ("txt", "md", "log")),
+        ("sheet", "#1F8A4C", ("xls", "xlsx", "csv", "ods")),
+        ("slide", "#E07A2F", ("ppt", "pptx", "odp")),
+        ("audio", "#9B59D0", ("mp3", "wav", "ogg", "flac", "aac", "m4a", "wma")),
+        ("video", "#D4537E", ("mp4", "mov", "avi", "mkv", "webm", "wmv", "mpeg", "mpg")),
+        ("code", "#2A9D8F", ("py", "js", "ts", "json", "xml", "html", "htm", "css", "sql", "sh")),
+        ("app", "#6B5BD2", ("exe", "msi", "apk", "deb", "rpm", "dmg")),
+    )
+    for kind, color, names in kinds:
         if key in names:
-            return color
-    return "#5C6B7C"
+            return kind, color, short
+    return "file", "#5C6B7C", short
+
+
+def _file_glyph(painter: QPainter, kind: str, left: float, top: float, right: float) -> None:
+    if kind == "image":
+        painter.drawEllipse(QPointF(right - 11, top + 7), 2.1, 2.1)
+        painter.drawPolyline(QPolygonF([
+            QPointF(left + 4, top + 16),
+            QPointF(left + 10, top + 9),
+            QPointF(left + 15, top + 14),
+            QPointF(right - 7, top + 6),
+            QPointF(right - 4, top + 16),
+        ]))
+    elif kind == "archive":
+        y = top + 11
+        painter.drawLine(QPointF(left + 4, y), QPointF(right - 4, y))
+        painter.drawLine(QPointF((left + right) / 2, y - 3), QPointF((left + right) / 2, y + 3))
+    elif kind in ("doc", "text"):
+        width = right - left
+        for index, y in enumerate((top + 7, top + 11.5, top + 16)):
+            painter.drawLine(QPointF(left + 4, y), QPointF(left + width - (10 if index == 2 else 4), y))
+    elif kind == "sheet":
+        rect = QRectF(left + 4, top + 5, right - left - 8, 13)
+        painter.drawRect(rect)
+        painter.drawLine(QPointF(rect.left(), rect.top() + 6.5), QPointF(rect.right(), rect.top() + 6.5))
+        painter.drawLine(QPointF(rect.left() + rect.width() / 2, rect.top()), QPointF(rect.left() + rect.width() / 2, rect.bottom()))
+    elif kind == "slide":
+        painter.drawRoundedRect(QRectF(left + 4, top + 5, right - left - 8, 13), 2, 2)
+    elif kind == "audio":
+        painter.drawEllipse(QPointF(left + 9, top + 15), 3.1, 2.3)
+        painter.drawLine(QPointF(left + 12, top + 14.5), QPointF(left + 12, top + 5))
+        painter.drawLine(QPointF(left + 12, top + 5), QPointF(left + 18, top + 7))
+    elif kind == "video":
+        painter.drawPolygon(QPolygonF([
+            QPointF(left + 8, top + 6),
+            QPointF(left + 8, top + 16),
+            QPointF(right - 6, top + 11),
+        ]))
+    elif kind == "code":
+        painter.drawPolyline(QPolygonF([
+            QPointF(left + 10, top + 6),
+            QPointF(left + 5, top + 11),
+            QPointF(left + 10, top + 16),
+        ]))
+        painter.drawPolyline(QPolygonF([
+            QPointF(right - 10, top + 6),
+            QPointF(right - 5, top + 11),
+            QPointF(right - 10, top + 16),
+        ]))
+    elif kind == "app":
+        painter.drawRoundedRect(QRectF(left + 6, top + 5, 14, 14), 3, 3)
+        painter.drawEllipse(QPointF(left + 13, top + 12), 2.2, 2.2)
 
 
 def _file_title(name: str, metrics: QFontMetrics, width: int) -> str:
@@ -411,6 +509,8 @@ class FileBubble(QWidget):
         inner.setSpacing(10)
         self.badge = QLabel()
         self.badge.setFixedSize(48, 48)
+        self.badge.setAutoFillBackground(False)
+        self.badge.setStyleSheet("background: transparent; border: none;")
         self.badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         text_col = QVBoxLayout()
         text_col.setSpacing(1)
@@ -425,7 +525,13 @@ class FileBubble(QWidget):
         text_col.addWidget(self.title)
         text_col.addWidget(self.detail)
         text_col.addWidget(self.bar)
+        self.photo = QLabel()
+        self.photo.setAutoFillBackground(False)
+        self.photo.setStyleSheet("background: transparent; border: none;")
+        self.photo.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.photo.hide()
         inner.addWidget(self.badge)
+        inner.addWidget(self.photo)
         inner.addLayout(text_col, 1)
         self.frame.mouseReleaseEvent = self._click
         self.yes = QToolButton(self)
@@ -465,12 +571,13 @@ class FileBubble(QWidget):
         pm.fill(Qt.transparent)
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.Antialiasing)
-        accent = _file_accent(ext, pending)
-        left, top, right, bottom, fold, radius = 8, 4, 40, 44, 11, 3.5
+        kind, color, label = _file_meta(ext, pending)
+        accent = QColor(color)
+        ink = QColor("#FFFFFF") if mine else accent
+        left, top, right, bottom, fold, radius = 9, 5, 39, 43, 10, 3.2
         page = QPainterPath()
         page.moveTo(left + radius, top)
         page.lineTo(right - fold, top)
-        page.lineTo(right - fold, top + fold)
         page.lineTo(right, top + fold)
         page.lineTo(right, bottom - radius)
         page.quadTo(right, bottom, right - radius, bottom)
@@ -479,28 +586,28 @@ class FileBubble(QWidget):
         page.lineTo(left, top + radius)
         page.quadTo(left, top, left + radius, top)
         page.closeSubpath()
-        painter.setPen(QPen(QColor("#E3EAF2"), 1))
-        painter.setBrush(QColor("#FFFFFF"))
+        # На синем пузыре лист сплошной: синий не должен просвечивать.
+        painter.setBrush(QColor("#FFFFFF") if mine else Qt.NoBrush)
+        edge = QColor("#D7DEE6") if mine else ink
+        painter.setPen(QPen(edge, 1.35 if mine else 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         painter.drawPath(page)
-        flap = QPainterPath()
-        flap.moveTo(right - fold, top + 0.6)
-        flap.lineTo(right - 0.4, top + fold)
-        flap.lineTo(right - fold, top + fold)
-        flap.closeSubpath()
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#E4EAF1"))
-        painter.drawPath(flap)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawLine(QPointF(right - fold, top + 1), QPointF(right - fold, top + fold))
+        painter.drawLine(QPointF(right - fold, top + fold), QPointF(right - 1, top + fold))
+        painter.setPen(QPen(accent if mine else ink, 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        _file_glyph(painter, kind, left, top + fold - 2, right)
         painter.setClipPath(page)
-        painter.setBrush(QColor(accent))
-        painter.drawRect(int(left), int(bottom - 15), int(right - left + 2), 18)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(accent)
+        painter.drawRect(int(left), int(bottom - 14), int(right - left + 2), 16)
         painter.setClipping(False)
-        label = (ext or "FILE")[:4]
+        label = label[:4]
         font = QFont(painter.font())
         font.setBold(True)
         font.setPointSizeF(6.2 if len(label) > 3 else 7.2)
         painter.setFont(font)
         painter.setPen(QColor("#FFFFFF"))
-        painter.drawText(QRectF(left, bottom - 15, right - left, 15), Qt.AlignCenter, label)
+        painter.drawText(QRectF(left, bottom - 14, right - left, 14), Qt.AlignCenter, label)
         painter.end()
         self.badge.setPixmap(pm)
 
@@ -510,21 +617,30 @@ class FileBubble(QWidget):
         mine = bool(record.get("mine"))
         phase = record.get("phase") or ""
         pending = phase == "offer" and not mine
-        if pending:
-            bubble_bg, bubble_border = ("#343A42", theme.LINE) if theme.BG == "#1A1D21" else ("#E6E9ED", theme.LINE)
-        elif mine:
-            bubble_bg, bubble_border = theme.MINE, "transparent"
-        else:
-            bubble_bg, bubble_border = theme.THEIRS, theme.LINE
-        self.frame.setStyleSheet(
-            "QFrame#filebubble { background: %s; border: 1px solid %s; border-radius: 14px; }"
-            % (bubble_bg, bubble_border)
-        )
         name = record.get("title") or "Файл"
         ext = ""
         if "." in name and not name.startswith("."):
             ext = name.rsplit(".", 1)[-1][:4].upper()
-        self._badge(ext, mine, phase, pending)
+        preview = _image_preview(_image_path(record)) if not pending else QPixmap()
+        self._photo_mode = not preview.isNull()
+        if self._photo_mode:
+            self._show_photo(preview)
+        else:
+            if pending:
+                bubble_bg, bubble_border = ("#343A42", theme.LINE) if theme.BG == "#1A1D21" else ("#E6E9ED", theme.LINE)
+            elif mine:
+                bubble_bg, bubble_border = theme.MINE, "transparent"
+            else:
+                bubble_bg, bubble_border = theme.THEIRS, theme.LINE
+            self.frame.setStyleSheet(
+                "QFrame#filebubble { background: %s; border: 1px solid %s; border-radius: 14px; }"
+                "QLabel { background: transparent; border: none; }"
+                % (bubble_bg, bubble_border)
+            )
+            self.frame.setFixedWidth(300)
+            self.frame.layout().setContentsMargins(8, 8, 12, 8)
+            self._show_file()
+            self._badge(ext, mine, phase, pending)
         if pending:
             ink, muted = theme.TEXT, theme.MUTED
         else:
@@ -556,10 +672,30 @@ class FileBubble(QWidget):
         tip = paths[0] if len(paths) == 1 else (paths[0] if paths else name)
         self.title.setToolTip(name)
         self.detail.setToolTip(str(tip))
-        self.bar.setVisible(phase == "progress")
+        self.bar.setVisible(phase == "progress" and not self._photo_mode)
         self.bar.setValue(max(0, min(100, int(record.get("ratio") or 0))))
         self.yes.setVisible(pending)
         self.no.setVisible(pending)
+
+    def _show_photo(self, preview: QPixmap):
+        ratio = preview.devicePixelRatio() or 1.0
+        self.frame.setStyleSheet("QFrame#filebubble { background: transparent; border: none; } QLabel { background: transparent; border: none; }")
+        self.frame.setFixedWidth(max(48, int(preview.width() / ratio)))
+        self.frame.layout().setContentsMargins(0, 0, 0, 0)
+        self.frame.layout().setStretch(2, 0)
+        self.badge.hide()
+        self.title.hide()
+        self.detail.hide()
+        self.photo.setPixmap(preview)
+        self.photo.show()
+
+    def _show_file(self):
+        self.frame.layout().setStretch(2, 1)
+        self.photo.hide()
+        self.photo.clear()
+        self.badge.show()
+        self.title.show()
+        self.detail.show()
 
     def _click(self, event):
         if event.button() == Qt.LeftButton:
