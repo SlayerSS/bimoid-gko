@@ -7,11 +7,12 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QByteArray, QEvent, QSize, Qt, QTimer, QUrl
+from PyQt5.QtCore import QByteArray, QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSize, Qt, QTimer, QUrl
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QPixmap, QTextCursor, QTextDocument, QTextImageFormat, QTextOption
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -38,13 +39,59 @@ GROUP_GAP = 300
 BUBBLE_MAX = 440
 
 
+def _fade(widget, duration=160):
+    effect = QGraphicsOpacityEffect(widget)
+    effect.setOpacity(0.0)
+    widget.setGraphicsEffect(effect)
+    anim = QPropertyAnimation(effect, b"opacity", widget)
+    anim.setDuration(duration)
+    anim.setStartValue(0.0)
+    anim.setEndValue(1.0)
+    anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def finish():
+        widget.setGraphicsEffect(None)
+
+    anim.finished.connect(finish)
+    anim.start()
+    widget._fade_anim = anim
+
+
+def _rise(widget):
+    widget.adjustSize()
+    height = max(widget.sizeHint().height(), 28)
+    widget.setMaximumHeight(6)
+    effect = QGraphicsOpacityEffect(widget)
+    effect.setOpacity(0.0)
+    widget.setGraphicsEffect(effect)
+    grow = QPropertyAnimation(widget, b"maximumHeight", widget)
+    grow.setDuration(200)
+    grow.setStartValue(6)
+    grow.setEndValue(height)
+    grow.setEasingCurve(QEasingCurve.OutCubic)
+    fade = QPropertyAnimation(effect, b"opacity", widget)
+    fade.setDuration(180)
+    fade.setStartValue(0.0)
+    fade.setEndValue(1.0)
+    fade.setEasingCurve(QEasingCurve.OutCubic)
+
+    def finish():
+        widget.setMaximumHeight(16777215)
+        widget.setGraphicsEffect(None)
+
+    fade.finished.connect(finish)
+    grow.start()
+    fade.start()
+    widget._rise_anim = (grow, fade)
+
+
 class Composer(QTextEdit):
     """Поле ввода: смайл виден картинкой сразу, собеседнику уходит код Bimoid."""
 
     def __init__(self, page):
         super().__init__()
         self.page = page
-        self.setPlaceholderText("Напишите сообщение…")
+        self.setPlaceholderText("Сообщение...")
         self.setAcceptRichText(True)
         self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -54,13 +101,12 @@ class Composer(QTextEdit):
 
     def restyle(self):
         self.setStyleSheet(
-            f"QTextEdit {{ background: {theme.FIELD}; color: {theme.TEXT}; border: 1px solid transparent; border-radius: 18px; padding: 8px 14px; }}"
-            f"QTextEdit:focus {{ background: {theme.SURFACE}; border-color: {theme.ACCENT}; }}"
+            f"QTextEdit {{ background: transparent; color: {theme.TEXT}; border: none; padding: 6px 6px 6px 12px; }}"
         )
 
     def fit(self, *_):
         height = self.document().size().height()
-        self.setFixedHeight(int(min(168, max(48, height + 18))))
+        self.setFixedHeight(int(min(160, max(40, height + 8))))
 
     def message_text(self) -> str:
         parts: list[str] = []
@@ -107,8 +153,8 @@ class Composer(QTextEdit):
         self.document().addResource(QTextDocument.ImageResource, url, QImage(str(path)))
         fmt = QTextImageFormat()
         fmt.setName(url.toString())
-        fmt.setWidth(28)
-        fmt.setHeight(28)
+        fmt.setWidth(18)
+        fmt.setHeight(18)
         cursor.insertImage(fmt)
 
     def keyPressEvent(self, event):
@@ -169,6 +215,11 @@ class Bubble(QWidget):
         widest = max(metrics.horizontalAdvance(line) for line in lines)
         text.setMinimumWidth(min(BUBBLE_MAX, widest + 4))
         text.setMaximumWidth(BUBBLE_MAX)
+        self.lone = QWidget()
+        self.lone_lay = QHBoxLayout(self.lone)
+        self.lone_lay.setContentsMargins(0, 0, 0, 0)
+        self.lone_lay.setSpacing(4)
+        self.lone.hide()
         meta = QHBoxLayout()
         meta.setSpacing(4)
         meta.addStretch(1)
@@ -179,6 +230,7 @@ class Bubble(QWidget):
         if self.mine:
             self.mark = QLabel()
             meta.addWidget(self.mark, 0, Qt.AlignBottom)
+        inner.addWidget(self.lone)
         inner.addWidget(text)
         inner.addLayout(meta)
         self.restyle()
@@ -198,11 +250,43 @@ class Bubble(QWidget):
         )
         link = "#FFFFFF" if mine else theme.ACCENT
         self.body.setStyleSheet(f"color: {'#FFFFFF' if mine else theme.TEXT};")
-        html_text = emoji.render(self.raw).replace("<a ", f'<a style="color:{link};" ')
-        self.body.setText(html_text)
+        alone = emoji.lone_files(self.raw)
+        if alone and len(alone) <= 3:
+            self._show_alone(alone)
+        else:
+            self.lone.hide()
+            self.body.show()
+            metrics = QFontMetrics(self.body.font())
+            lines = (self.raw or "").splitlines() or [""]
+            widest = max(metrics.horizontalAdvance(line) for line in lines)
+            self.body.setMinimumWidth(min(BUBBLE_MAX, widest + 4))
+            html_text = emoji.render(self.raw, 16).replace("<a ", f'<a style="color:{link};" ')
+            self.body.setText(html_text)
         self.stamp.setStyleSheet(f"color: {'#D6E6FB' if mine else theme.MUTED}; font-size: 8pt;")
         if self.mark is not None:
             self.mark.setPixmap(message_checks(self.done))
+
+    def _show_alone(self, files: list[str]):
+        size = (72, 64, 56)[len(files) - 1]
+        while self.lone_lay.count():
+            item = self.lone_lay.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for filename in files:
+            path = emoji.path_for(filename)
+            if not path.is_file():
+                continue
+            label = QLabel()
+            pix = QPixmap(str(path))
+            if not pix.isNull() and pix.width() != size:
+                pix = pix.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            label.setPixmap(pix)
+            label.setFixedSize(size, size)
+            self.lone_lay.addWidget(label)
+        self.body.hide()
+        self.body.setMinimumWidth(0)
+        self.lone.show()
 
     def delivered(self):
         self.done = True
@@ -379,10 +463,21 @@ class EmojiBox(QFrame):
         self.composer = composer
         self.setFixedSize(360, 280)
         self.setStyleSheet(
-            f"QFrame {{ background: {theme.SURFACE}; border: 1px solid {theme.LINE}; border-radius: 12px; }}"
-            "QToolButton { border: none; border-radius: 8px; }"
-            "QToolButton:hover { background: #E7EEF8; }"
+            f"QFrame {{ background: {theme.SURFACE}; border: 1px solid {theme.LINE}; border-radius: 16px; }}"
+            "QToolButton { border: none; border-radius: 8px; background: transparent; }"
+            f"QToolButton:hover {{ background: {theme.HOVER}; }}"
         )
+        self.preview = QLabel(self)
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setFixedSize(84, 84)
+        self.preview.setStyleSheet(
+            f"QLabel {{ background: {theme.SURFACE}; border: 1px solid {theme.LINE}; border-radius: 20px; }}"
+        )
+        self.preview.hide()
+        self._preview_hide = QTimer(self)
+        self._preview_hide.setSingleShot(True)
+        self._preview_hide.setInterval(70)
+        self._preview_hide.timeout.connect(self.preview.hide)
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         self.scroll = QScrollArea()
@@ -409,6 +504,8 @@ class EmojiBox(QFrame):
                 button.setIcon(QIcon(picture))
             else:
                 button.setText(code)
+            button.setProperty("file", filename)
+            button.installEventFilter(self)
             button.clicked.connect(lambda _=False, c=code: self._pick(c))
             grid.addWidget(button, n // 8, n % 8)
         self.scroll.setWidget(body)
@@ -421,6 +518,39 @@ class EmojiBox(QFrame):
         self.composer.page.app.cfg["recent_emoji"] = recent[:24]
         self.composer.page.app.cfg.save()
         self.composer.setFocus()
+
+    def eventFilter(self, obj, event):
+        if isinstance(obj, QToolButton):
+            if event.type() == QEvent.Enter:
+                self._preview_hide.stop()
+                self._show_preview(obj)
+            elif event.type() == QEvent.Leave:
+                self._preview_hide.start()
+        return super().eventFilter(obj, event)
+
+    def _show_preview(self, button):
+        path = emoji.path_for(button.property("file") or "")
+        pix = QPixmap(str(path))
+        if pix.isNull():
+            return
+        pix = pix.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        fresh = not self.preview.isVisible()
+        self.preview.setPixmap(pix)
+        top = button.mapTo(self, QPoint(0, 0))
+        x = top.x() + button.width() // 2 - self.preview.width() // 2
+        y = top.y() - self.preview.height() - 6
+        if y < 4:
+            y = top.y() + button.height() + 6
+        x = max(4, min(x, self.width() - self.preview.width() - 4))
+        self.preview.move(x, y)
+        self.preview.show()
+        self.preview.raise_()
+        if fresh:
+            _fade(self.preview, 120)
+
+    def hideEvent(self, event):
+        self.preview.hide()
+        super().hideEvent(event)
 
 
 class Divider(QWidget):
@@ -568,37 +698,54 @@ class ChatPage(QWidget):
         foot = QFrame()
         foot.setObjectName("footer")
         fl = QHBoxLayout(foot)
-        fl.setContentsMargins(14, 10, 14, 10)
-        fl.setSpacing(10)
+        fl.setContentsMargins(8, 6, 10, 8)
+        fl.setSpacing(4)
         self.attach = QPushButton("📎")
         self.attach.setObjectName("flat")
-        self.attach.setFixedSize(QSize(42, 42))
+        self.attach.setFixedSize(QSize(36, 36))
         self.attach.setToolTip("Отправить файл")
         self.attach.clicked.connect(lambda: self.app.send_files(self.key))
         self.shot = QPushButton("▣")
         self.shot.setObjectName("flat")
-        self.shot.setFixedSize(QSize(42, 42))
+        self.shot.setFixedSize(QSize(36, 36))
         self.shot.setToolTip("Отправить снимок экрана")
         self.shot.clicked.connect(lambda: self.app.send_screenshot(self.key))
+        self.pill = QFrame()
+        self.pill.setObjectName("composer")
+        pill = QHBoxLayout(self.pill)
+        pill.setContentsMargins(2, 0, 2, 0)
+        pill.setSpacing(0)
         self.smile = QPushButton("☺")
         self.smile.setObjectName("flat")
-        self.smile.setFixedSize(QSize(42, 42))
-        self.smile.setToolTip("Смайл. Собеседнику уходит код штатного Bimoid")
+        self.smile.setFixedSize(QSize(34, 34))
+        self.smile.setToolTip("Смайл")
+        self.smile.setCursor(Qt.PointingHandCursor)
         self.smile.clicked.connect(self._emojis)
+        self.smile.installEventFilter(self)
+        self._emoji_box = None
+        self._emoji_open = QTimer(self)
+        self._emoji_open.setSingleShot(True)
+        self._emoji_open.setInterval(80)
+        self._emoji_open.timeout.connect(self._emojis)
         self.input = Composer(self)
         self.input.textChanged.connect(self._typing)
+        self.input.textChanged.connect(self._sync_send)
         self.send_btn = QPushButton("➤")
         self.send_btn.setObjectName("primary")
-        self.send_btn.setFixedSize(QSize(42, 42))
-        self.send_btn.setStyleSheet("QPushButton { border-radius: 21px; font-size: 14pt; padding: 0; }")
+        self.send_btn.setFixedSize(QSize(40, 40))
+        self.send_btn.setCursor(Qt.PointingHandCursor)
+        self.send_btn.setStyleSheet("QPushButton { border-radius: 20px; font-size: 14pt; padding: 0; }")
         self.send_btn.setToolTip("Отправить")
         self.send_btn.clicked.connect(self.send)
+        self.send_btn.hide()
+        pill.addWidget(self.input, 1)
+        pill.addWidget(self.smile, 0, Qt.AlignBottom)
         fl.addWidget(self.attach, 0, Qt.AlignBottom)
         fl.addWidget(self.shot, 0, Qt.AlignBottom)
-        fl.addWidget(self.smile, 0, Qt.AlignBottom)
-        fl.addWidget(self.input, 1)
+        fl.addWidget(self.pill, 1)
         fl.addWidget(self.send_btn, 0, Qt.AlignBottom)
         col.addWidget(foot)
+        self._style_composer()
 
         self.type_timer = QTimer(self)
         self.type_timer.setSingleShot(True)
@@ -609,6 +756,7 @@ class ChatPage(QWidget):
         saved = (self.app.cfg.get("drafts") or {}).get(self._draft_id())
         if saved:
             self.input.set_message(saved)
+        self._sync_send()
         QShortcut(QKeySequence("Ctrl+F"), self, self._toggle_find)
         QShortcut(QKeySequence("Escape"), self.find_bar, self.find_bar.hide)
         self.load_history()
@@ -719,10 +867,19 @@ class ChatPage(QWidget):
         bar = self.scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
 
+    def _style_composer(self):
+        self.pill.setStyleSheet(
+            f"QFrame#composer {{ background: {theme.FIELD}; border: none; border-radius: 20px; }}"
+        )
+        self.input.restyle()
+
+    def _sync_send(self):
+        self.send_btn.setVisible(bool(self.input.message_text().strip()))
+
     def restyle(self):
         self.scroll.setStyleSheet(f"QScrollArea {{ background: {theme.BG}; border: none; }}")
         self.feed.setStyleSheet(f"background: {theme.BG};")
-        self.input.restyle()
+        self._style_composer()
         self.down_btn.setStyleSheet(
             f"QToolButton {{ background: {theme.SURFACE}; color: {theme.TEXT}; border: 1px solid {theme.LINE};"
             " border-radius: 21px; font-size: 14pt; }"
@@ -775,12 +932,34 @@ class ChatPage(QWidget):
         self.attach.setEnabled(online)
         self.shot.setEnabled(online)
 
+    def eventFilter(self, obj, event):
+        if obj is self.smile:
+            if event.type() == QEvent.Enter:
+                self._emoji_open.start()
+            elif event.type() == QEvent.Leave:
+                self._emoji_open.stop()
+        return super().eventFilter(obj, event)
+
     def _emojis(self):
-        box = EmojiBox(self.input)
+        if self._emoji_box is None:
+            self._emoji_box = EmojiBox(self.input)
+        box = self._emoji_box
+        if box.isVisible():
+            return
         point = self.smile.mapToGlobal(self.smile.rect().topLeft())
         box.adjustSize()
-        box.move(point.x(), point.y() - box.sizeHint().height() - 8)
+        end = QPoint(point.x(), point.y() - box.height() - 4)
+        box.move(end.x(), end.y() + 12)
         box.show()
+        box.raise_()
+        slide = QPropertyAnimation(box, b"pos", box)
+        slide.setDuration(160)
+        slide.setStartValue(QPoint(end.x(), end.y() + 12))
+        slide.setEndValue(end)
+        slide.setEasingCurve(QEasingCurve.OutCubic)
+        slide.start()
+        box._slide_anim = slide
+        _fade(box, 160)
 
     def load_history(self):
         person = self.person()
@@ -819,7 +998,8 @@ class ChatPage(QWidget):
             self.file_cards[record.get("fid") or id(bubble)] = bubble
             self.feed_lay.insertWidget(self.feed_lay.count() - 1, bubble)
             self.last_sender = None
-            if scroll and record.get("mine"):
+            if scroll:
+                _rise(bubble)
                 QTimer.singleShot(0, self.scroll_down)
             return
         sender = bool(record.get("mine"))
@@ -830,7 +1010,8 @@ class ChatPage(QWidget):
         self.feed_lay.insertWidget(self.feed_lay.count() - 1, bubble)
         self.last_sender = sender
         self.last_time = ts
-        if scroll and sender:
+        if scroll:
+            _rise(bubble)
             QTimer.singleShot(0, self.scroll_down)
 
     def _file_notice(self, record: dict):

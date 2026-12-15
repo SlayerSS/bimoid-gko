@@ -11,7 +11,19 @@ import tempfile
 from pathlib import Path
 
 from PyQt5.QtCore import QPointF, QProcess, QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPixmap
+from PyQt5.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+    QPolygonF,
+)
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -67,7 +79,42 @@ QPushButton#danger { background: white; color: #C10413; border: 1px solid #F0C2C
 QPushButton#danger:hover { background: #FFF5F5; }
 QPushButton#ghost { background: transparent; color: #5C6B7A; border: none; padding: 11px 12px; font-size: 11pt; }
 QPushButton#ghost:hover { color: #121826; }
+QCheckBox::indicator { width: 20px; height: 20px; border-radius: 6px; border: 2px solid #C5D0EA; background: white; }
+QCheckBox::indicator:checked { background: #092AD6; border: 2px solid #092AD6; image: url(@CHECK@); }
 """
+
+
+def apply_light(app: QApplication) -> None:
+    """Мастер всегда светлый: системная тёмная тема не гасит галочку."""
+    app.setStyle("Fusion")
+    pal = QPalette()
+    pal.setColor(QPalette.Window, QColor("#F4F6FB"))
+    pal.setColor(QPalette.WindowText, QColor("#1C2834"))
+    pal.setColor(QPalette.Base, QColor("#FFFFFF"))
+    pal.setColor(QPalette.AlternateBase, QColor("#F4F6FB"))
+    pal.setColor(QPalette.Text, QColor("#121826"))
+    pal.setColor(QPalette.Button, QColor("#FFFFFF"))
+    pal.setColor(QPalette.ButtonText, QColor("#1C2834"))
+    pal.setColor(QPalette.Highlight, QColor(BRAND))
+    pal.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
+    app.setPalette(pal)
+
+
+def _check_url() -> str:
+    path = Path(tempfile.gettempdir()) / "bimoid-setup-check.png"
+    image = QImage(36, 36, QImage.Format_ARGB32)
+    image.fill(Qt.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(QColor("#FFFFFF"), 4.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.drawPolyline(QPolygonF([QPointF(9, 18.6), QPointF(15, 24.6), QPointF(27, 11.4)]))
+    painter.end()
+    image.save(str(path), "PNG")
+    return path.as_posix()
+
+
+def wizard_style() -> str:
+    return QSS.replace("@CHECK@", _check_url())
 
 
 def _trim_rel(text: str) -> str:
@@ -283,7 +330,7 @@ class Installer(QDialog):
         self.proc: QProcess | None = None
         self.setObjectName("setup")
         self.setWindowTitle("Bimoid")
-        self.setStyleSheet(QSS)
+        self.setStyleSheet(wizard_style())
         self.setMinimumSize(900, 540)
         self.resize(920, 560)
         if Path(ICON).is_file():
@@ -784,13 +831,18 @@ class Installer(QDialog):
 def main() -> int:
     if len(sys.argv) < 2 or not Path(sys.argv[1]).is_file():
         app = QApplication(sys.argv)
+        apply_light(app)
         QMessageBox.critical(None, "Bimoid", "В пакете нет файла программы.")
         return 1
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
+    apply_light(app)
     win = Installer(sys.argv[1])
     if os.environ.get("BIMOID_SETUP_TEST") == "1":
         win.show()
+        if os.environ.get("BIMOID_SETUP_DONE") == "1":
+            win.stack.setCurrentIndex(3)
+            win.d_lead.setText("Bimoid записан для этой учётной записи.")
+            win._footer(finish=True)
 
         def _shot():
             win.grab().save("/tmp/bimoid-setup-preview.png")

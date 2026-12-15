@@ -143,15 +143,27 @@ def walk(text: str) -> list[tuple]:
     return out
 
 
-def _img(filename: str) -> str:
+def lone_files(text: str) -> list[str]:
+    """Файлы смайлов, если в сообщении нет другого текста. Иначе пустой список."""
+    files: list[str] = []
+    for kind, *rest in walk(text):
+        if kind == "smile":
+            files.append(rest[1])
+            continue
+        if rest and str(rest[0]).strip():
+            return []
+    return files
+
+
+def _img(filename: str, size: int) -> str:
     path = path_for(filename)
     if not path.is_file():
         return ""
-    return f'<img src="{path.as_uri()}" width="32" height="32"/>'
+    return f'<img src="{path.as_uri()}" width="{size}" height="{size}"/>'
 
 
-def render(text: str) -> str:
-    """Текст сообщения в HTML: ссылки кликабельны, коды Bimoid заменены его картинками."""
+def render(text: str, size: int = 18) -> str:
+    """Текст сообщения в HTML: ссылки кликабельны, смайлы в строке мелкие."""
     parts: list[str] = []
     i = 0
     n = len(text or "")
@@ -169,7 +181,7 @@ def render(text: str) -> str:
                 hit = (alias, filename)
                 break
         if hit:
-            parts.append(_img(hit[1]) or html.escape(hit[0]))
+            parts.append(_img(hit[1], size) or html.escape(hit[0]))
             i += len(hit[0])
             continue
         parts.append(html.escape(text[i]))
