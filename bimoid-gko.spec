@@ -66,7 +66,7 @@ fi
 /usr/bin/gtk-update-icon-cache -f %{_datadir}/icons/hicolor &>/dev/null || :
 
 %files
-%license COPYING
+%license LICENSE
 %doc README.txt
 %{_bindir}/bimoid-gko
 %{_prefix}/lib/bimoid-gko
