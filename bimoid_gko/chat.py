@@ -575,6 +575,11 @@ class ChatPage(QWidget):
         self.attach.setFixedSize(QSize(42, 42))
         self.attach.setToolTip("Отправить файл")
         self.attach.clicked.connect(lambda: self.app.send_files(self.key))
+        self.shot = QPushButton("▣")
+        self.shot.setObjectName("flat")
+        self.shot.setFixedSize(QSize(42, 42))
+        self.shot.setToolTip("Отправить снимок экрана")
+        self.shot.clicked.connect(lambda: self.app.send_screenshot(self.key))
         self.smile = QPushButton("☺")
         self.smile.setObjectName("flat")
         self.smile.setFixedSize(QSize(42, 42))
@@ -589,6 +594,7 @@ class ChatPage(QWidget):
         self.send_btn.setToolTip("Отправить")
         self.send_btn.clicked.connect(self.send)
         fl.addWidget(self.attach, 0, Qt.AlignBottom)
+        fl.addWidget(self.shot, 0, Qt.AlignBottom)
         fl.addWidget(self.smile, 0, Qt.AlignBottom)
         fl.addWidget(self.input, 1)
         fl.addWidget(self.send_btn, 0, Qt.AlignBottom)
@@ -767,6 +773,7 @@ class ChatPage(QWidget):
         self.offline.setVisible(not online)
         self.send_btn.setEnabled(online)
         self.attach.setEnabled(online)
+        self.shot.setEnabled(online)
 
     def _emojis(self):
         box = EmojiBox(self.input)

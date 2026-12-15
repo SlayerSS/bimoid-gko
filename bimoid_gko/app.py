@@ -6,6 +6,7 @@ import hashlib
 import os
 import queue
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -1515,6 +1516,38 @@ class App(QObject):
         paths = [Path(path) for path in paths if Path(path).is_file()]
         if paths:
             self.send_paths(key, paths)
+
+    def send_screenshot(self, key):
+        if self.people.get(key) is None or getattr(self, "_shooting", False):
+            return
+        if self.session is None or self.state != "online":
+            self.flash("Нет связи с сервером")
+            return
+        if not self.session.ft_enabled:
+            QMessageBox.information(self.chat, "Bimoid", "Сервер отключил передачу файлов.")
+            return
+        window = self.chat.window()
+        self._shooting = True
+        window.hide()
+
+        def shoot():
+            self._shooting = False
+            screen = window.screen() or QApplication.primaryScreen()
+            pix = screen.grabWindow(0) if screen is not None else None
+            window.show()
+            window.raise_()
+            window.activateWindow()
+            if pix is None or pix.isNull():
+                self.flash("Не удалось снять экран")
+                return
+            folder = Path(tempfile.mkdtemp(prefix="bimoid-shot-"))
+            path = folder / time.strftime("Снимок-%Y%m%d-%H%M%S.png")
+            if not pix.save(str(path), "PNG"):
+                self.flash("Не удалось записать снимок")
+                return
+            self.send_paths(key, [path])
+
+        QTimer.singleShot(200, shoot)
 
     def send_paths(self, key, paths):
         person = self.people.get(key)

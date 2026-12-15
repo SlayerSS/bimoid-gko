@@ -1,12 +1,17 @@
-Bimoid для Red OS
+Bimoid для Red OS и Astra Linux
 Клиент мессенджера для ГБУ ЯНАО «ГКО»
 Автор: Slayer
 Сайт: https://it.nojabrsk.info/
 
-Установка на Red OS 8 — двойной щелчок по Bimoid-0.99-1.run
+Установка на Red OS 8 — двойной щелчок по Bimoid-1.0.0-1.run
 или:
 
-  sudo dnf install ./bimoid-gko-0.99-1.red80.noarch.rpm
+  sudo dnf install ./bimoid-gko-1.0.0-1.red80.noarch.rpm
+
+Установка на Astra Linux:
+
+  sudo dpkg -i ./bimoid-gko_1.0.0_all.deb
+  sudo apt-get install -f
 
 После установки приложение появляется в меню «Сеть» под именем Bimoid.
 Оно также запускается при входе в систему. Отключить автозапуск можно

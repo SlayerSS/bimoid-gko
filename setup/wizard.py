@@ -185,7 +185,7 @@ class Brand(QWidget):
         sub.setPixelSize(15)
         p.setFont(sub)
         p.setPen(QColor(255, 255, 255, 210))
-        p.drawText(QRectF(36, 242, 220, 28), Qt.AlignLeft | Qt.AlignVCenter, "Мессенджер для РЕД ОС")
+        p.drawText(QRectF(36, 242, 230, 36), Qt.AlignLeft | Qt.AlignVCenter, "РЕД ОС и Astra Linux")
         foot = QFont()
         foot.setPixelSize(13)
         p.setFont(foot)

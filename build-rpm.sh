@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-sed -i 's/\r$//' bimoid_gko/*.py bin/bimoid-gko *.spec *.desktop *.txt *.svg *.sh render_icons.py 2>/dev/null || true
+sed -i 's/\r$//' bimoid_gko/*.py bin/bimoid-gko *.spec *.desktop *.txt *.svg *.sh render_icons.py setup/*.py setup/*.sh 2>/dev/null || true
 find bimoid_gko -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
 chmod 0755 bin/bimoid-gko desktop-shortcut.sh
 python3 render_icons.py

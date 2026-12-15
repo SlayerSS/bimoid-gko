@@ -1,7 +1,7 @@
 Name:           bimoid-gko
-Version:        0.99
+Version:        1.0.0
 Release:        1%{?dist}
-Summary:        Клиент Bimoid для Red OS
+Summary:        Клиент Bimoid для Red OS и Astra Linux
 License:        LicenseRef-SlayerSS
 URL:            https://it.nojabrsk.info/
 Source0:        %{name}-%{version}.tar.gz
@@ -11,7 +11,7 @@ Requires:       python3-qt5
 Requires:       qt5-qttranslations
 
 %description
-Клиент мессенджера Bimoid для Red OS.
+Клиент мессенджера Bimoid для Red OS и Astra Linux.
 Автор: Slayer. Сайт: https://it.nojabrsk.info/
 Для ГБУ ЯНАО «ГКО».
 
@@ -19,7 +19,8 @@ Requires:       qt5-qttranslations
 приём и отправка файлов (напрямую, обратным соединением и через прокси),
 всплывающие уведомления, значок у часов со счётчиком непрочитанных,
 группы, статусы, история, офлайн-сообщения, поиск пользователей,
-автозапуск при входе в систему и ярлык на рабочем столе.
+автозапуск при входе в систему, ярлык на рабочем столе
+и отправка снимка экрана в переписку.
 Протокол OBIMP. Распространение разрешено с указанием автора: Slayer.
 
 %prep
@@ -83,6 +84,9 @@ fi
 /etc/xdg/autostart/bimoid-gko.desktop
 
 %changelog
+* Tue Dec 15 2026 SlayerSS - 1.0.0-1
+- Снимок экрана отправляется в переписку одним щелчком
+- Пакет для Astra Linux
 * Mon Dec 14 2026 SlayerSS - 0.99-1
 - Клиент Bimoid для Red OS. Автор: Slayer
 - Распространение разрешено с указанием автора
