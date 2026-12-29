@@ -74,28 +74,23 @@ def folder_size(root: Path) -> int:
     return total
 
 
-def purge_older(root: Path, months: int, keep: set[str] | None = None) -> int:
-    """Удаляет файлы старше указанного числа месяцев. Корень папки не трогает."""
+def purge_older(root: Path, months: int, keep: set[str], received) -> int:
+    """Удаляем только полученные файлы из истории текущей учётной записи."""
     if months <= 0 or not root.is_dir():
         return 0
-    busy = keep or set()
     cutoff = months_ago(months)
     removed = 0
-    for path in list(folder_files(root)):
-        if str(path) in busy:
+    for raw in received:
+        if not isinstance(raw, str) or raw in keep:
             continue
+        path = Path(raw)
         try:
-            if path.stat().st_mtime >= cutoff:
+            if not path.is_absolute() or path.is_symlink() or root not in path.resolve().parents:
                 continue
-            path.unlink()
-            removed += 1
-        except OSError:
-            continue
-    dirs = [path for path in root.rglob("*") if path.is_dir() and not path.is_symlink()]
-    for path in sorted(dirs, key=lambda item: len(item.parts), reverse=True):
-        try:
-            path.rmdir()
-        except OSError:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except (OSError, RuntimeError):
             continue
     return removed
 

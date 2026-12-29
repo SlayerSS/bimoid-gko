@@ -1043,7 +1043,15 @@ class Installer(QDialog):
                 f"rm -f {script}; exit $code",
             ]
         else:
-            args = ["rpm", "-Uvh", "--force", self.rpm]
+            # Без сети ставим локальный пакет, если все зависимости уже есть.
+            # При нехватке пакетов DNF сам разрешит зависимости.
+            args = [
+                "sh", "-c",
+                'if rpm -U --replacepkgs --test "$1" >/dev/null 2>&1; then '
+                'exec rpm -Uvh --replacepkgs "$1"; '
+                'else exec dnf -y install "$1"; fi',
+                "bimoid-install", self.rpm,
+            ]
         self.proc = None
         self.job = SudoJob(account, secret, args)
         self.job.done.connect(self._sudo_finished)

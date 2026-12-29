@@ -40,6 +40,7 @@ class Session(threading.Thread):
         self._attempt = 0
         self._login_at = 0.0
         self._hello_at = 0.0
+        self.auto_reconnect = True
         self._ever_online = False
         self._offline_pending = False
 
@@ -199,6 +200,8 @@ class Session(threading.Thread):
                 break
             if not was_online:
                 self._fail("Не удалось подключиться к серверу" + (f": {error}" if error else ""))
+                break
+            if not self.auto_reconnect:
                 break
             self._attempt += 1
             delay = min(60, 2 ** min(self._attempt, 6))

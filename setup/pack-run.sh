@@ -26,20 +26,28 @@ cat > "$out" << 'EOF'
 #!/bin/bash
 set -euo pipefail
 tmp=$(mktemp -d /tmp/bimoid-setup.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
 line=$(awk 'BEGIN{n=0} /^__BIMOID_PAYLOAD__$/{n=NR+1; exit} END{print n+0}' "$0")
 if [ "$line" -lt 2 ]; then
     echo "Повреждённый пакет установки" >&2
     exit 1
 fi
 tail -n +"$line" "$0" | tar -xz -C "$tmp"
-if ! python3 -c 'import PyQt5.QtWidgets' 2>/dev/null; then
-    pkexec dnf -y install python3 python3-qt5
+if ! python3 -c 'import PyQt5.QtWidgets, PyQt5.QtSvg, PyQt5.QtNetwork, sqlite3' 2>/dev/null ||
+   ! command -v rpm2cpio >/dev/null || ! command -v cpio >/dev/null; then
+    if ! pkexec dnf -y install python3 python3-qt5 rpm cpio; then
+        msg="Не удалось получить обязательные пакеты. Проверьте подключение к репозиториям РЕД ОС и права администратора."
+        echo "$msg" >&2
+        if command -v kdialog >/dev/null; then kdialog --error "$msg"
+        elif command -v zenity >/dev/null; then zenity --error --text="$msg"
+        fi
+        exit 1
+    fi
 fi
 set +e
 python3 "$tmp/setup.py" "$tmp/package.rpm"
 rc=$?
 set -e
-rm -rf "$tmp"
 exit "$rc"
 __BIMOID_PAYLOAD__
 EOF

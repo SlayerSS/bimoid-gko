@@ -162,7 +162,7 @@ def _img(filename: str, size: int) -> str:
     return f'<img src="{path.as_uri()}" width="{size}" height="{size}"/>'
 
 
-def render(text: str, size: int = 18) -> str:
+def render(text: str, size: int = 18, smiles: bool = True) -> str:
     """Текст сообщения в HTML: ссылки кликабельны, смайлы в строке мелкие."""
     parts: list[str] = []
     i = 0
@@ -176,7 +176,7 @@ def render(text: str, size: int = 18) -> str:
             i = url.end()
             continue
         hit = None
-        for alias, filename in _ALIASES:
+        for alias, filename in (_ALIASES if smiles else ()):
             if text.startswith(alias, i):
                 hit = (alias, filename)
                 break

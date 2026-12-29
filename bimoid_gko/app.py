@@ -35,7 +35,8 @@ from PyQt5.QtWidgets import (
 from bimoid_gko import __org__, __version__, files, store, theme, updates
 from bimoid_gko import protocol as P
 from bimoid_gko.chat import ChatWindow
-from bimoid_gko.dialogs import AboutDialog, AddContactDialog, InfoDialog, OwnDialog, SearchDialog, SettingsDialog, TransportDialog, _cfg_int, ask_text
+from bimoid_gko.desktop import Desktop
+from bimoid_gko.dialogs import AboutDialog, AddContactDialog, InfoDialog, MessageSearch, OwnDialog, SearchDialog, SettingsDialog, TransportDialog, _cfg_int, ask_text
 from bimoid_gko.roster import OWN_STATUSES, STATUS_TITLES, RosterWindow
 from bimoid_gko.session import Session
 from bimoid_gko.ru_qt import install as install_russian
@@ -47,11 +48,6 @@ except ImportError:
     QLocalServer = QLocalSocket = None
 
 INSTANCE = f"bimoid-gko-{os.getuid()}"
-SOUNDS = (
-    ("paplay", "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"),
-    ("paplay", "/usr/share/sounds/freedesktop/stereo/message.oga"),
-    ("canberra-gtk-play", "-i", "message-new-instant"),
-)
 
 
 class Person:
@@ -300,6 +296,10 @@ class App(QObject):
         super().__init__()
         self.qapp = qapp
         self.cfg = store.Config()
+        self.volatile = {}
+        self.waiting = {}
+        self.verified = set()
+        self.presence_after = float("inf")
         use_icon(self.cfg.get("app_icon") or "bubble")
         self.autostart = autostart
         self.session: Session | None = None
@@ -336,8 +336,15 @@ class App(QObject):
         self.roster = RosterWindow(self)
         self.chat = ChatWindow(self)
         self.apply_layout()
+        self.apply_window_options()
         self.tray = None
+        self.tray_icons = (tray_icon(False), tray_icon(True))
+        self.tray_green = False
+        self.tray_blink = QTimer(self)
+        self.tray_blink.setInterval(800)
+        self.tray_blink.timeout.connect(self._blink_tray)
         self._build_tray()
+        self.desktop = Desktop(self)
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.pump)
         self.poll.start(50)
@@ -350,10 +357,6 @@ class App(QObject):
         self.housekeeping = QTimer(self)
         self.housekeeping.timeout.connect(self.maintain_downloads)
         self.housekeeping.start(6 * 60 * 60 * 1000)
-        self._tray_phase = 0
-        self.tray_pulse = QTimer(self)
-        self.tray_pulse.setInterval(70)
-        self.tray_pulse.timeout.connect(self._tray_frame)
         QTimer.singleShot(0, self.boot)
 
     # ---------- запуск и вход
@@ -379,6 +382,10 @@ class App(QObject):
 
     def start_session(self, server, port, login, password, status, use_ssl):
         if self.login and login.lower() != self.login.lower():
+            self.toasts.close_for(None)
+            self.volatile.clear()
+            self.own_info.clear()
+            self.own_avatar_hash = ""
             self._cancel_files()
         self.stop_session()
         if self.login and login.lower() != self.login.lower():
@@ -389,13 +396,17 @@ class App(QObject):
         self.login = login
         self.password = password
         self.nick = ""
+        self.desktop.auto = None
         self.my_status = status
+        self.waiting.clear()
+        self.verified.clear()
         self.history = store.History(login)
         self.leaving = False
         self.was_online = False
         self.state = "connecting"
         self.login_win.set_busy("Подключение…")
         self.session = Session(server, port, login, password, status, use_ssl, self.cfg.get("status_desc", "") or "")
+        self.session.auto_reconnect = self.cfg.get("reconnect", True)
         self.session.start()
         self.refresh_chrome()
 
@@ -428,6 +439,9 @@ class App(QObject):
         self.present(self.login_win)
 
     def logout(self):
+        self.volatile.clear()
+        self.waiting.clear()
+        self.verified.clear()
         self.leaving = True
         self._cancel_files()
         self.stop_session()
@@ -533,6 +547,7 @@ class App(QObject):
         self.refresh_chrome()
 
     def ev_ready(self):
+        self.presence_after = time.monotonic() + 8
         first = not self.was_online
         self.state = "online"
         self.was_online = True
@@ -601,7 +616,10 @@ class App(QObject):
         person = self.people.get((account.lower(), int(tid)))
         if person is None:
             return
+        entered = person.status < 0 and int(status) >= 0
         person.status = int(status)
+        if entered and time.monotonic() > self.presence_after:
+            self.contact_event(person, "online", "В сети")
         person.client = client or ""
         person.desc = desc or ""
         if avatar_hash:
@@ -741,16 +759,67 @@ class App(QObject):
         person = self.person_by(account, tid)
         if person is None:
             return
+        if person.status >= 0 and time.monotonic() > self.presence_after:
+            self.contact_event(person, "offline", "Вышел из сети")
         person.status = -1
         person.typing = False
         self.person_changed(person.key(), resort=True)
 
+    def save_messages(self, person):
+        return self.cfg.get("history_other" if person.temporary else "history_known", True)
+
+    def record_message(self, person, record):
+        if self.save_messages(person):
+            return self.history.append(person.account, person.tid, record)
+        # Без записи на диск сообщение должно остаться доступным до открытия чата.
+        rows = self.volatile.setdefault(person.key(), [])
+        if any(row["uid"] == record["uid"] and row["mine"] == record["mine"] for row in rows):
+            return False
+        rows.append(record)
+        del rows[:-1000]
+        return True
+
+    def filter_message(self, account, tid, text, uid, when, offline, report):
+        key = (account.lower(), int(tid))
+        known = self.people.get(key)
+        if known and not known.temporary:
+            return False
+        if self.cfg.get("contacts_only"):
+            if self.cfg.get("blocked_notice", True) and self.tray:
+                self.tray.showMessage("Bimoid", f"Заблокировано сообщение от {account}")
+            return True
+        if not self.cfg.get("challenge") or key in self.verified:
+            return False
+        if self.cfg.get("transport_only") and int(tid) < 0:
+            return False
+        answers = {s.strip().casefold() for s in self.cfg.get("answers", "").split(",") if s.strip()}
+        question = self.cfg.get("question", "").strip()
+        if not answers or not question:
+            return True
+        if key in self.waiting and text.strip().casefold() in answers:
+            self.verified.add(key)
+            for msg in self.waiting.pop(key):
+                self.ev_message(*msg)
+            return True
+        if key not in self.waiting:
+            if len(self.waiting) >= 100:
+                return True
+            self.waiting[key] = []
+            if self.session and self.state == "online":
+                self.session.send_message(account, question, tid)
+        queue = self.waiting[key]
+        if len(queue) < 10:
+            queue.append((account, tid, text, uid, when, offline, report))
+        return True
+
     def ev_message(self, account, tid, text, uid, when, offline=False, report=False):
+        if self.filter_message(account, tid, text, uid, when, offline, report):
+            return
         person = self.ensure(account, tid)
         record = {"kind": "msg", "mine": False, "text": text, "t": int(when), "uid": int(uid)}
         if offline:
             record["offline"] = True
-        if not self.history.append(person.account, person.tid, record):
+        if not self.record_message(person, record):
             return
         if report:
             self.note_read_receipt(person, int(uid))
@@ -762,11 +831,15 @@ class App(QObject):
         if page is not None:
             page.add(record)
         if self.chat.is_reading(person.key()):
+            if self.cfg.get("sound_active"):
+                self.play_sound()
             self.person_changed(person.key(), resort=True)
             return
         person.unread += 1
         self.person_changed(person.key(), resort=True)
-        self.notify(person, text)
+        self.notify(person, text, message=True)
+        if self.cfg.get("raise_chat") and not offline:
+            self.open_chat(person.key())
 
     def ev_delivered(self, uid):
         uid = int(uid)
@@ -804,6 +877,8 @@ class App(QObject):
         person = self.person_by(account, tid)
         if person is None:
             return
+        if active and not person.typing and not self.chat.is_reading(person.key()):
+            self.contact_event(person, "typing", "Печатает сообщение…")
         person.typing = bool(active)
         person.typing_until = time.time() + 12
         self.person_changed(person.key())
@@ -1144,7 +1219,9 @@ class App(QObject):
 
     def system_line(self, person, text: str):
         record = {"kind": "sys", "text": text, "t": int(time.time())}
-        self.history.append(person.account, person.tid, record)
+        if self.cfg.get("history_service", True):
+            self.history.append(person.account, person.tid, record)
+        self.play_sound("service")
         page = self.chat.page(person.key(), create=False)
         if page is not None:
             page.add(record)
@@ -1172,7 +1249,7 @@ class App(QObject):
             self.chat.fit_beside(self.roster)
         if window.isMinimized():
             window.showNormal()
-        window.setWindowOpacity(1.0)
+        window.setWindowOpacity(_cfg_int(self.cfg, "opacity", 100) / 100 if window is self.roster else 1.0)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -1229,7 +1306,9 @@ class App(QObject):
             self.history.enqueue(person.account, person.tid, uid, text)
             self.flash("Сообщение сохранится и уйдёт, когда появится связь")
         record = {"kind": "msg", "mine": True, "text": text, "t": int(time.time()), "uid": uid}
-        self.history.append(person.account, person.tid, record)
+        self.record_message(person, record)
+        if handed:
+            self.play_sound("sent")
         person.last_text = text
         person.last_time = record["t"]
         person.last_mine = True
@@ -1268,6 +1347,7 @@ class App(QObject):
     def apply_look(self):
         theme.apply(self.qapp, self.cfg.get("theme", "light"), self.cfg.get("font_family") or "", float(self.cfg.get("font_size", 10) or 10))
         use_icon(self.cfg.get("app_icon") or "bubble")
+        self.tray_icons = (tray_icon(False), tray_icon(True))
         clear_avatars()
         self.qapp.setWindowIcon(app_icon())
         self.login_win.setStyleSheet(f"LoginWindow {{ background: {theme.BG}; }}")
@@ -1284,11 +1364,14 @@ class App(QObject):
         self.refresh_chrome()
 
     def send_typing(self, key, active: bool):
+        if active and not self.cfg.get("send_typing", True):
+            return
         person = self.people.get(key)
         if person is not None and self.session is not None and self.state == "online":
             self.session.send_typing(person.account, 1 if active else 0, person.tid)
 
     def set_status(self, status: int, desc=None):
+        self.desktop.auto = None
         self.my_status = status
         if desc is not None:
             self.cfg["status_desc"] = desc
@@ -1400,7 +1483,7 @@ class App(QObject):
                 for raw in job.get("paths") or []:
                     busy.add(str(Path(raw)))
         months = _cfg_int(self.cfg, "file_keep_months", 3)
-        removed = files.purge_older(root, months, busy)
+        removed = files.purge_older(root, months, busy, self.history.received_files())
         limit_gb = _cfg_int(self.cfg, "folder_warn_gb", 5)
         total = files.folder_size(root)
         warn = False
@@ -1812,6 +1895,7 @@ class App(QObject):
             return
         if QMessageBox.question(self.roster, "Очистить историю", f"Удалить переписку с {person.name} на этом компьютере?") != QMessageBox.Yes:
             return
+        self.volatile.pop(key, None)
         self.history.clear(person.account, person.tid)
         person.last_text = ""
         person.last_time = 0
@@ -1840,7 +1924,10 @@ class App(QObject):
         self.session.request_own_details()
         if dialog.exec_() != QDialog.Accepted:
             return
-        self.session.update_details(dialog.values())
+        if self.session and self.state == "online":
+            self.session.update_details(dialog.values())
+        else:
+            self.flash("Соединение потеряно. Изменения профиля не сохранены.")
 
     def open_transports(self):
         if self.state != "online" or self.session is None:
@@ -1867,17 +1954,57 @@ class App(QObject):
         values = dialog.values()
         self.session.transport_settings(int(item["item_id"]), values["password"], values["host"], values["port"], blob)
 
+    def search_messages(self, key=None):
+        if self.history is None:
+            return
+        dialog = MessageSearch(self, key)
+        if dialog.exec_() == QDialog.Accepted and dialog.history is self.history:
+            target, mid = dialog.hit
+            rows = self.history.context(target, mid)
+            if not any(row_id == mid for row_id, _ in rows):
+                self.flash("Сообщение уже удалено")
+                return
+            self.ensure(*target)
+            self.open_chat(target)
+            self.chat.page(target).show_context(rows, mid)
+        dialog.deleteLater()
+
     def open_settings(self):
         dialog = SettingsDialog(self.roster, self.cfg)
         if dialog.exec_() == QDialog.Accepted:
-            dialog.apply()
-            self.apply_look()
-            self.apply_layout()
-            self.login_win.autostart.setChecked(store.autostart_enabled())
-            self.login_win.autologin.setChecked(bool(self.cfg.get("autologin")))
-            self.roster.offline_action.setChecked(bool(self.cfg.get("show_offline", True)))
-            self.roster.schedule()
-            self.maintain_downloads()
+            self.apply_settings(dialog)
+        dialog.deleteLater()
+
+    def apply_window_options(self):
+        visible = self.roster.isVisible()
+        self.roster.setWindowFlag(Qt.WindowStaysOnTopHint, bool(self.cfg.get("on_top")))
+        self.roster.setWindowOpacity(_cfg_int(self.cfg, "opacity", 100) / 100)
+        if visible:
+            self.roster.show()
+
+    def apply_settings(self, dialog):
+        prefs = ("notify", "notify_persistent", "preview", "known_only", "inactive_only", "quiet_popups")
+        previous = tuple(self.cfg.get(k) for k in prefs)
+        security = ("contacts_only", "challenge", "question", "answers", "transport_only")
+        filters = tuple(self.cfg.get(k) for k in security)
+        dialog.apply()
+        self.desktop.configure()
+        dialog.key_status.setText(self.desktop.error)
+        if filters != tuple(self.cfg.get(k) for k in security):
+            self.waiting.clear()
+            self.verified.clear()
+        if previous != tuple(self.cfg.get(k) for k in prefs):
+            self.toasts.close_for(None)
+        if self.session:
+            self.session.auto_reconnect = self.cfg.get("reconnect", True)
+        self.apply_look()
+        self.apply_layout()
+        self.apply_window_options()
+        self.login_win.autostart.setChecked(store.autostart_enabled())
+        self.login_win.autologin.setChecked(bool(self.cfg.get("autologin")))
+        self.roster.offline_action.setChecked(bool(self.cfg.get("show_offline", True)))
+        self.roster.schedule()
+        self.maintain_downloads()
 
     def open_about(self):
         AboutDialog(self.roster, lambda: self.check_updates(True)).exec_()
@@ -1933,27 +2060,69 @@ class App(QObject):
 
     # ---------- уведомления и значок у часов
 
-    def notify(self, person, text: str):
-        if self.cfg.get("notify", True):
-            preview = text if self.cfg.get("preview", True) else "Новое сообщение"
-            self.toasts.show(person.key(), person.name, preview, avatar(person.name, person.account, 40, person.status, person.avatar_path()))
-        self.play_sound()
-        target = self.chat if self.chat.isVisible() else self.roster
-        QApplication.alert(target, 0)
+    def allow_popup(self, person):
+        if not self.cfg.get("notify", True):
+            return False
+        if self.cfg.get("quiet_popups") and self.my_status in (8, 9, 10):
+            return False
+        if self.cfg.get("known_only") and person.temporary:
+            return False
+        window = self.roster if self.joined else self.chat
+        return not (self.cfg.get("inactive_only") and window.isActiveWindow() and
+                    not window.isMinimized() and self.chat.current_key() is not None)
 
-    def play_sound(self):
-        if not self.cfg.get("sound", True):
+    def contact_event(self, person, event, text):
+        if person.temporary:
+            return
+        if event != "typing":
+            self.play_sound(event)
+        if self.cfg.get("popup_" + event) and not person.unread and self.allow_popup(person):
+            self.toasts.show(person.key(), person.name, text,
+                             avatar(person.name, person.account, 40, person.status, person.avatar_path()))
+
+    def notify(self, person, text: str, message=False):
+        shown = self.allow_popup(person)
+        auto_read = shown and message and self.cfg.get("read_on_popup")
+        if auto_read:
+            self.mark_read(person.key())
+        if shown:
+            preview = text if self.cfg.get("preview", True) else "Новое сообщение"
+            self.toasts.show(
+                person.key(), person.name, preview,
+                avatar(person.name, person.account, 40, person.status, person.avatar_path()),
+                persistent=bool(self.cfg.get("notify_persistent", False) and not auto_read),
+            )
+        self.play_sound()
+        if not auto_read and self.cfg.get("task_alert", True):
+            target = self.chat if self.chat.isVisible() else self.roster
+            QApplication.alert(target, 0)
+
+    def play_sound(self, event="message", preview_volume=None):
+        if preview_volume is None:
+            if not self.cfg.get("sound", True) or not self.cfg.get("sound_" + event, event == "message"):
+                return
+            if self.cfg.get("quiet_sounds") and self.my_status in (8, 9, 10):
+                return
+            volume = _cfg_int(self.cfg, "volume", 80)
+        else:
+            volume = preview_volume
+        volume = max(0, min(100, volume))
+        if not volume:
             return
         now = time.time()
-        if now - self.last_sound < 1.5:
+        if preview_volume is None and now - self.last_sound < 1.5:
             return
         self.last_sound = now
-        for cmd in SOUNDS:
-            if cmd[0] == "paplay" and not Path(cmd[1]).exists():
-                continue
-            if QProcess.startDetached(cmd[0], list(cmd[1:])):
+        name = {"sent": "complete", "online": "service-login", "offline": "service-logout",
+                "service": "message"}.get(event, "message-new-instant")
+        path = f"/usr/share/sounds/freedesktop/stereo/{name}.oga"
+        if Path(path).exists():
+            if QProcess.startDetached("pw-play", [f"--volume={volume/100:.2f}", path]):
                 return
-        QApplication.beep()
+            if QProcess.startDetached("paplay", [f"--volume={int(volume*65536/100)}", path]):
+                return
+        db = 20 * math.log10(volume / 100)
+        QProcess.startDetached("canberra-gtk-play", ["-i", name, "--property", f"canberra.volume={db:.2f}"])
 
     def tray_available(self) -> bool:
         return self.tray is not None and self.tray.isVisible()
@@ -1967,7 +2136,7 @@ class App(QObject):
     def _build_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        tray = QSystemTrayIcon(app_icon(0, False), self)
+        tray = QSystemTrayIcon(self.tray_icons[0], self)
         menu = QMenu()
         menu.addAction("Открыть Bimoid", self.reveal)
         status = menu.addMenu("Статус")
@@ -2004,32 +2173,28 @@ class App(QObject):
         else:
             self.reveal()
 
-    def _tray_frame(self):
-        if self.tray is None or self.unread_total() <= 0:
-            self.tray_pulse.stop()
-            return
-        self._tray_phase = (self._tray_phase + 1) % 28
-        pulse = (1.0 - math.cos(self._tray_phase * 2.0 * math.pi / 28.0)) / 2.0
-        self.tray.setIcon(tray_icon(self.unread_total(), self.state == "online", pulse))
+    def _blink_tray(self):
+        self.tray_green = not self.tray_green
+        self.tray.setIcon(self.tray_icons[self.tray_green])
 
     def refresh_tray(self):
         unread = self.unread_total()
         online = self.state == "online"
         if self.tray:
-            if unread:
-                if not self.tray_pulse.isActive():
-                    self._tray_phase = 0
-                    self.tray_pulse.start()
-                    self._tray_frame()
-            else:
-                self.tray_pulse.stop()
-                self.tray.setIcon(app_icon(0, online))
+            if not unread or not self.cfg.get("blink", True):
+                self.tray_blink.stop()
+                self.tray_green = bool(unread)
+            elif not self.tray_blink.isActive():
+                self.tray_green = True
+                self.tray_blink.start()
+            self.tray.setIcon(self.tray_icons[self.tray_green])
             status = STATUS_TITLES.get(self.my_status, "В сети") if online else {"connecting": "подключение…", "reconnecting": "нет связи"}.get(self.state, "не в сети")
             tip = f"Bimoid — {status}"
             if unread:
                 tip += f"\nНепрочитанных: {unread}"
             self.tray.setToolTip(tip)
-        self.roster.setWindowTitle(f"Bimoid ({unread})" if unread else "Bimoid")
+        title = self.cfg.get("caption") or "Bimoid"
+        self.roster.setWindowTitle(f"{title} ({unread})" if unread else title)
         self.roster.setWindowIcon(app_icon(unread, online))
         self.qapp.setWindowIcon(app_icon(unread, online))
 

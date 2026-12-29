@@ -92,6 +92,7 @@ DEFAULTS = {
     "autologin": True,
     "status": 0,
     "notify": True,
+    "notify_persistent": False,
     "sound": True,
     "preview": True,
     "start_hidden": True,
@@ -384,6 +385,57 @@ class History:
                 (peer, int(tid), 1 if record.get("mine") else 0, body, int(record.get("t") or 0), fid),
             )
         self.db.commit()
+
+    def received_files(self):
+        for (body,) in self.db.execute("SELECT body FROM messages WHERE kind='file' AND mine=0"):
+            try:
+                record = json.loads(body)
+                if record.get("incoming") and record.get("phase") == "done":
+                    yield from record.get("paths", [])
+            except (ValueError, TypeError, AttributeError):
+                continue
+
+    def search_batches(self, query, key=None):
+        """Читаем порциями, не удерживая курсор между событиями Qt."""
+        needle = query.strip().casefold()
+        if not needle:
+            return
+        before = 2**63 - 1
+        scope = " AND peer = ? AND tid = ?" if key else ""
+        while True:
+            rows = self.db.execute(
+                "SELECT id, peer, tid, body, ts, mine FROM messages "
+                "WHERE kind = 'msg' AND id < ?" + scope + " ORDER BY id DESC LIMIT 250",
+                (before, *key) if key else (before,),
+            ).fetchall()
+            if not rows:
+                return
+            before = rows[-1][0]
+            hits = []
+            for mid, peer, tid, body, ts, mine in rows:
+                try:
+                    text = json.loads(body).get("text") or ""
+                except (ValueError, AttributeError):
+                    continue
+                pos = text.casefold().find(needle)
+                if pos >= 0:
+                    excerpt = ("…" if pos > 40 else "") + text[max(0, pos-40):pos+100]
+                    hits.append((mid, (peer, tid), ts, mine, " ".join(excerpt.split())))
+            yield hits
+
+    def context(self, key, mid):
+        result = []
+        for clause in ("id <= ? ORDER BY id DESC", "id > ? ORDER BY id ASC"):
+            rows = self.db.execute(
+                "SELECT id, body, delivered FROM messages WHERE kind = 'msg' "
+                "AND peer = ? AND tid = ? AND " + clause + " LIMIT 16", (*key, mid)
+            ).fetchall()
+            for row_id, body, delivered in rows:
+                try:
+                    result.append((row_id, dict(json.loads(body), delivered=bool(delivered))))
+                except (TypeError, ValueError):
+                    continue
+        return sorted(result)
 
     def read(self, account: str, tid: int, limit: int = 300) -> list[dict]:
         rows = self.db.execute(

@@ -1,4 +1,4 @@
-Bimoid 0.99-2
+Bimoid 0.99-3
 Клиент мессенджера для Red OS и Astra Linux
 Для ГБУ ЯНАО «ГКО»
 Сайт: https://it.nojabrsk.info/
@@ -7,17 +7,17 @@ Bimoid 0.99-2
 статусы, поиск пользователей, уведомления и автозапуск.
 Протокол OBIMP, порт 7023. Защищённое соединение — порт 7033.
 
-Установка на Red OS 8 — двойной щелчок по Bimoid-0.99-2.run
+Установка на Red OS 8 — двойной щелчок по Bimoid-0.99-3.run
 или:
 
-  sudo dnf install ./bimoid-gko-0.99-2.red80.noarch.rpm
+  sudo dnf install ./bimoid-gko-0.99-3.red80.noarch.rpm
 
 В мастере выбирается установка только себе или всем на компьютере.
 История остаётся в домашней папке того, кто переписывался.
 
 Установка на Astra Linux:
 
-  sudo dpkg -i ./bimoid-gko_0.99-2_all.deb
+  sudo dpkg -i ./bimoid-gko_0.99-3_all.deb
   sudo apt-get install -f
 
 После установки приложение появляется в меню «Сеть» под именем Bimoid

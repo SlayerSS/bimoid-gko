@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QSize, Qt
-from PyQt5.QtGui import QIcon
+from PyQt5.QtCore import QSize, Qt, QTimer
+from PyQt5.QtGui import QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -24,6 +24,8 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QTabWidget,
+    QKeySequenceEdit,
     QTextEdit,
     QToolButton,
     QVBoxLayout,
@@ -31,6 +33,7 @@ from PyQt5.QtWidgets import (
 )
 
 from bimoid_gko import __org__, __version__, store
+from bimoid_gko.desktop import KEYS
 from bimoid_gko.catalog import COUNTRIES, LANGUAGES
 from bimoid_gko import theme
 from bimoid_gko.widgets import ICON_KINDS, ICON_TITLES, SiteCredit, avatar, preview, wordmark
@@ -125,9 +128,41 @@ class SettingsDialog(QDialog):
         self.cfg = cfg
         self.setWindowTitle("Настройки")
         self.setMinimumWidth(480)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 20, 22, 18)
-        lay.setSpacing(8)
+        outer = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        self.tabs.setStyleSheet("QTabBar::tab { padding: 9px 7px; font-size: 13px; }")
+        outer.addWidget(self.tabs)
+        pages = []
+        for title in ("Общие", "Контакты", "Уведомления", "Сообщения",
+                      "История", "Безопасность", "Звуки", "Горячие клавиши"):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            panel = QWidget()
+            scroll.setWidget(panel)
+            self.tabs.addTab(scroll, title)
+            layout = QVBoxLayout(panel)
+            layout.setContentsMargins(18, 16, 18, 16)
+            layout.setSpacing(9)
+            pages.append(layout)
+        lay = pages[0]
+        self.options = {}
+        self.numbers = {}
+
+        def option(key, text, default=False):
+            box = QCheckBox(text)
+            box.setChecked(bool(cfg.get(key, default)))
+            lay.addWidget(box)
+            self.options[key] = box
+
+        def number(key, text, default, low, high):
+            row = QFormLayout()
+            value = QSpinBox()
+            value.setRange(low, high)
+            value.setValue(_cfg_int(cfg, key, default))
+            row.addRow(text, value)
+            lay.addLayout(row)
+            self.numbers[key] = value
 
         def section(text):
             label = QLabel(text)
@@ -147,16 +182,46 @@ class SettingsDialog(QDialog):
         for w in (self.autostart, self.start_hidden, self.autologin, self.check_updates):
             lay.addWidget(w)
 
+        option("reconnect", "Восстанавливать соединение после обрыва", True)
+        section("Статусы")
+        option("away_enabled", "Ставить «Отошёл» при бездействии в X11")
+        number("away_min", "Время бездействия, мин", 10, 1, 240)
+        option("lock_status", "Ставить «Недоступен» при блокировке экрана")
+        option("busy_fullscreen", "Ставить «Занят» в полноэкранных приложениях")
+        option("quiet_popups", "Не показывать окна при статусе «Занят», «Недоступен» или «Не беспокоить»")
+        option("quiet_sounds", "Отключать звук при этих статусах")
+        lay = pages[2]
         section("Уведомления")
-        self.notify = QCheckBox("Всплывающие уведомления о сообщениях")
-        self.notify.setChecked(bool(cfg.get("notify", True)))
+        self.notify = QComboBox()
+        self.notify.addItem("Скрывать через 7 секунд", "timed")
+        self.notify.addItem("До прочтения или закрытия", "persistent")
+        self.notify.addItem("Не показывать", "off")
+        mode = "persistent" if cfg.get("notify_persistent") else "timed"
+        self.notify.setCurrentIndex(self.notify.findData(mode if cfg.get("notify", True) else "off"))
+        notices = QFormLayout()
+        notices.addRow("Всплывающие окна", self.notify)
+        lay.addLayout(notices)
         self.preview = QCheckBox("Показывать текст сообщения в уведомлении")
         self.preview.setChecked(bool(cfg.get("preview", True)))
         self.sound = QCheckBox("Звук нового сообщения")
         self.sound.setChecked(bool(cfg.get("sound", True)))
-        for w in (self.notify, self.preview, self.sound):
-            lay.addWidget(w)
+        self.preview.setEnabled(self.notify.currentData() != "off")
+        self.notify.currentIndexChanged.connect(
+            lambda: self.preview.setEnabled(self.notify.currentData() != "off")
+        )
+        lay.addWidget(self.preview)
+        option("known_only", "Только от пользователей из списка контактов")
+        option("inactive_only", "Только при неактивном окне переписки")
+        option("read_on_popup", "Считать сообщение прочитанным после показа уведомления")
+        section("События контактов")
+        option("popup_online", "Вход в сеть")
+        option("popup_offline", "Выход из сети")
+        option("popup_typing", "Начало набора сообщения")
+        section("Индикация")
+        option("blink", "Мигать синим и зелёным у часов", True)
+        option("task_alert", "Привлекать внимание на панели задач", True)
 
+        lay = pages[1]
         section("Окно")
         self.layout = QComboBox()
         self.layout.addItem("Одно окно, как в Telegram", "joined")
@@ -209,6 +274,24 @@ class SettingsDialog(QDialog):
         lay.addLayout(icons)
         self._icon_buttons = self.icon_group.buttons()
 
+        option("on_top", "Поверх остальных окон")
+        option("close_to_tray", "При закрытии сворачивать к часам", True)
+        option("recent_first", "Сначала активные диалоги в каждой группе")
+        number("opacity", "Непрозрачность окна, %", 100, 40, 100)
+        self.caption = QLineEdit(cfg.get("caption", ""))
+        self.caption.setPlaceholderText("Заголовок окна контактов · Bimoid")
+        lay.addWidget(self.caption)
+
+        lay = pages[4]
+        section("История сообщений")
+        option("history_known", "Сохранять переписку с контактами", True)
+        option("history_other", "Сохранять переписку с остальными пользователями", True)
+        option("history_service", "Сохранять служебные сообщения", True)
+        number("recent_count", "Сообщений при открытии чата (0 — без истории)", 400, 0, 1000)
+        self.path_display = QLineEdit(str(parent.app.history.root))
+        self.path_display.setReadOnly(True)
+        self.path_display.setToolTip("Папка истории текущей учётной записи")
+        lay.addWidget(self.path_display)
         section("Файлы")
         self.download = QLineEdit(cfg.get("download_dir") or "")
         self.download.setPlaceholderText("Папка загрузок, по умолчанию «Загрузки/Bimoid»")
@@ -234,22 +317,115 @@ class SettingsDialog(QDialog):
         files_form.addRow("Сообщать, если папка больше, ГБ", self.folder_gb)
         lay.addLayout(files_form)
 
+        lay = pages[3]
         section("Переписка")
         self.enter_sends = QCheckBox("Enter — отправить, Shift+Enter — новая строка")
         self.enter_sends.setChecked(bool(cfg.get("enter_sends", True)))
         self.show_offline = QCheckBox("Показывать контакты не в сети")
         self.show_offline.setChecked(bool(cfg.get("show_offline", True)))
         lay.addWidget(self.enter_sends)
-        lay.addWidget(self.show_offline)
-        lay.addSpacing(10)
-        lay.addLayout(buttons_row(self))
+        pages[1].addWidget(self.show_offline)
+        option("double_enter", "Двойной Enter для отправки вместо одиночного")
+        option("send_typing", "Сообщать собеседнику о наборе текста", True)
+        option("raise_chat", "Открывать чат при новом сообщении")
+        option("text_emoji", "Показывать текстовые смайлы вместо картинок")
+        option("close_tabs", "Закрывать вкладки при закрытии отдельного окна переписки")
+        section("Готовые ответы")
+        self.replies = QTextEdit()
+        self.replies.setAcceptRichText(False)
+        self.replies.setPlainText(cfg.get("replies", "Привет!\nПока!"))
+        self.replies.setPlaceholderText("Один ответ на строку")
+        self.replies.setFixedHeight(110)
+        lay.addWidget(self.replies)
+        option("instant_reply", "Отправлять готовый ответ сразу после выбора")
+
+        lay = pages[5]
+        section("Входящие сообщения")
+        option("contacts_only", "Принимать сообщения только от контактов")
+        option("blocked_notice", "Сообщать о блокировке у часов", True)
+        section("Антиспам для незнакомых пользователей")
+        option("challenge", "Запрашивать ответ перед показом сообщения")
+        option("transport_only", "Проверять только контакты транспортов")
+        self.question = QLineEdit(cfg.get("question", "Сколько будет два плюс три?"))
+        self.answers = QLineEdit(cfg.get("answers", "5, пять"))
+        form = QFormLayout()
+        form.addRow("Вопрос", self.question)
+        form.addRow("Ответы через запятую", self.answers)
+        lay.addLayout(form)
+        note = QLabel("При фильтре «только от контактов» вопрос не отправляется. "
+                      "Ожидающие проверки сообщения хранятся до выхода из учётной записи.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        lay = pages[6]
+        section("Звуки")
+        self.sound.setText("Включить звуки")
+        lay.addWidget(self.sound)
+        number("volume", "Громкость, %", 80, 0, 100)
+        option("sound_message", "Входящее сообщение", True)
+        option("sound_active", "Звук также в открытом активном чате")
+        option("sound_sent", "Сообщение отправлено")
+        option("sound_online", "Контакт вошёл в сеть")
+        option("sound_offline", "Контакт вышел из сети")
+        option("sound_service", "Служебное сообщение")
+        test = QPushButton("Проверить звук сообщения")
+        test.clicked.connect(lambda: parent.app.play_sound("message", self.numbers["volume"].value()))
+        lay.addWidget(test)
+
+        lay = pages[7]
+        section("Глобальные сочетания X11")
+        self.keys = {}
+        for action, title, default in KEYS:
+            row = QHBoxLayout()
+            check = QCheckBox(title)
+            check.setChecked(bool(cfg.get("hot_" + action)))
+            self.options["hot_" + action] = check
+            key = QKeySequenceEdit()
+            key.setKeySequence(QKeySequence(cfg.get("key_" + action, default)))
+            self.keys[action] = key
+            row.addWidget(check, 1)
+            row.addWidget(key)
+            lay.addLayout(row)
+        self.key_status = QLabel(parent.app.desktop.error)
+        self.key_status.setWordWrap(True)
+        lay.addWidget(self.key_status)
+        section("В окнах Bimoid")
+        for action, keys in (("Поиск по всем сообщениям", "Ctrl+Shift+F"),
+                             ("Поиск в текущем чате", "Ctrl+F"),
+                             ("Поиск контакта", "F3"), ("Поиск пользователей", "F5"),
+                             ("Настройки", "F7"), ("Отправить сообщение", "Alt+S"),
+                             ("Выбрать файлы", "Alt+D"), ("Закрыть вкладку", "Ctrl+W"),
+                             ("Следующая / предыдущая вкладка", "Ctrl+Tab / Ctrl+Shift+Tab"),
+                             ("Перейти к вкладке", "Alt+1 … Alt+9")):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(action), 1)
+            row.addWidget(QLabel(keys))
+            lay.addLayout(row)
+        for page in pages:
+            page.addStretch()
+        buttons = buttons_row(self, "ОК")
+        apply_btn = QPushButton("Применить")
+        apply_btn.clicked.connect(lambda: self.parent().app.apply_settings(self))
+        buttons.addWidget(apply_btn)
+        outer.addLayout(buttons)
+        area = self.screen().availableGeometry()
+        self.resize(min(area.width(), 940), min(int(area.height() * .85), 690))
 
     def apply(self) -> None:
+        self.cfg.update({key: box.isChecked() for key, box in self.options.items()})
+        self.cfg.update({key: box.value() for key, box in self.numbers.items()})
+        for action, key in self.keys.items():
+            self.cfg["key_" + action] = key.keySequence().toString().split(", ")[0]
+        self.cfg["caption"] = self.caption.text().strip()
+        self.cfg["question"] = self.question.text().strip() or "Сколько будет два плюс три?"
+        self.cfg["answers"] = self.answers.text().strip() or "5, пять"
+        self.cfg["replies"] = self.replies.toPlainText()
         store.set_autostart(self.autostart.isChecked())
         self.cfg["start_hidden"] = self.start_hidden.isChecked()
         self.cfg["autologin"] = self.autologin.isChecked()
         self.cfg["check_updates"] = self.check_updates.isChecked()
-        self.cfg["notify"] = self.notify.isChecked()
+        self.cfg["notify"] = self.notify.currentData() != "off"
+        self.cfg["notify_persistent"] = self.notify.currentData() == "persistent"
         self.cfg["preview"] = self.preview.isChecked()
         self.cfg["sound"] = self.sound.isChecked()
         self.cfg["enter_sends"] = self.enter_sends.isChecked()
@@ -273,6 +449,93 @@ class SettingsDialog(QDialog):
         path = QFileDialog.getExistingDirectory(self, "Папка для файлов", self.download.text())
         if path:
             self.download.setText(path)
+
+
+class MessageSearch(QDialog):
+    def __init__(self, app, key=None):
+        super().__init__(app.chat if key and not app.joined else app.roster)
+        self.app = app
+        self.history = app.history
+        self.setWindowTitle("Поиск сообщений")
+        self.resize(640, 520)
+        lay = QVBoxLayout(self)
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Слово или фраза из переписки")
+        self.query.setClearButtonEnabled(True)
+        lay.addWidget(self.query)
+        self.scope = QComboBox()
+        self.scope.addItem("Все переписки", None)
+        for person in sorted(app.people.values(), key=lambda p: p.name.casefold()):
+            self.scope.addItem(f"{person.name} · {person.account}", person.key())
+            if key == person.key():
+                self.scope.setCurrentIndex(self.scope.count() - 1)
+        lay.addWidget(self.scope)
+        self.status = QLabel()
+        lay.addWidget(self.status)
+        self.results = QListWidget()
+        self.results.setSpacing(4)
+        self.results.setWordWrap(True)
+        self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lay.addWidget(self.results)
+        self.more = QPushButton("Показать ещё")
+        self.more.setAutoDefault(False)
+        self.more.clicked.connect(self.next_page)
+        lay.addWidget(self.more)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.scan)
+        self.query.textChanged.connect(self.restart)
+        self.scope.currentIndexChanged.connect(self.restart)
+        self.query.returnPressed.connect(self.choose)
+        self.results.itemClicked.connect(self.choose)
+        self.results.itemActivated.connect(self.choose)
+        self.restart()
+
+    def restart(self):
+        self.timer.stop()
+        self.results.clear()
+        self.more.hide()
+        self.status.setText("Введите текст для поиска")
+        if self.query.text().strip():
+            self.batches = self.history.search_batches(self.query.text(), self.scope.currentData())
+            self.limit = 100
+            self.status.setText("Поиск…")
+            self.timer.start(200)
+
+    def next_page(self):
+        self.limit += 100
+        self.more.hide()
+        self.timer.start(0)
+
+    def scan(self):
+        if self.app.history is not self.history:
+            self.reject()
+            return
+        batch = next(self.batches, None)
+        for mid, key, ts, mine, excerpt in batch or ():
+            person = self.app.people.get(key)
+            title = person.name if person else key[0]
+            stamp = datetime.fromtimestamp(ts).strftime("%d.%m.%Y  %H:%M")
+            line = f"{title}   ·   {stamp}\n" + ("Вы: " if mine else "") + excerpt
+            item = QListWidgetItem(line)
+            item.setData(Qt.UserRole, (key, mid))
+            self.results.addItem(item)
+        count = self.results.count()
+        if count and self.results.currentRow() < 0:
+            self.results.setCurrentRow(0)
+        self.status.setText(f"Найдено сообщений: {count}" if count else "Совпадений нет")
+        if batch is not None:
+            if count >= self.limit:
+                self.more.show()
+            else:
+                self.status.setText(f"Поиск… Найдено: {count}")
+                self.timer.start(1)
+
+    def choose(self, item=None):
+        item = item or self.results.currentItem()
+        if item and self.history is self.app.history:
+            self.hit = item.data(Qt.UserRole)
+            self.accept()
 
 
 class InfoDialog(QDialog):
@@ -508,7 +771,7 @@ class OwnDialog(QDialog):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Мои данные")
+        self.setWindowTitle("Мои данные — " + getattr(getattr(parent, "app", None), "login", ""))
         self.setMinimumWidth(480)
         self.resize(520, 640)
         root = QVBoxLayout(self)
@@ -520,7 +783,11 @@ class OwnDialog(QDialog):
         form = QFormLayout(body)
         form.setSpacing(8)
         av_box = QHBoxLayout()
-        self.av_pic = QLabel()
+        self.av_pic = QToolButton()
+        self.av_pic.setIconSize(QSize(60, 60))
+        self.av_pic.setToolTip("Изменить фотографию")
+        self.av_pic.clicked.connect(self.choose_avatar)
+        self.av_pic.setAutoRaise(True)
         self.av_pic.setFixedSize(64, 64)
         av_box.addWidget(self.av_pic)
         av_btns = QVBoxLayout()
@@ -537,6 +804,7 @@ class OwnDialog(QDialog):
         av_box.addLayout(av_btns)
         av_box.addStretch(1)
         form.addRow("Фотография", av_box)
+        form.addRow("ID", QLabel(getattr(getattr(parent, "app", None), "login", "")))
         self.nick = QLineEdit()
         self.first = QLineEdit()
         self.last = QLineEdit()
@@ -552,6 +820,7 @@ class OwnDialog(QDialog):
         self.language2 = _combo(LANGUAGES, 0)
         self.homepage = QLineEdit()
         self.email = QLineEdit()
+        self.email2 = QLineEdit()
         self.interests = QLineEdit()
         self.company = QLineEdit()
         self.department = QLineEdit()
@@ -568,12 +837,14 @@ class OwnDialog(QDialog):
             ("Страна", self.country), ("Регион", self.region), ("Город", self.city),
             ("Индекс", self.zipcode), ("Адрес", self.address),
             ("Язык", self.language), ("Второй язык", self.language2),
-            ("Сайт", self.homepage), ("Почта", self.email), ("Интересы", self.interests),
+            ("Сайт", self.homepage), ("Почта", self.email), ("Вторая почта", self.email2), ("Интересы", self.interests),
             ("Организация", self.company), ("Отдел", self.department), ("Должность", self.position),
             ("Домашний", self.home), ("Рабочий", self.work), ("Мобильный", self.cell), ("Факс", self.fax),
             ("О себе", self.about),
         )
         for title, widget in rows:
+            if isinstance(widget, QLineEdit) and not widget.placeholderText():
+                widget.setPlaceholderText("Не указано")
             form.addRow(title, widget)
         scroll.setWidget(body)
         root.addWidget(scroll, 1)
@@ -589,7 +860,7 @@ class OwnDialog(QDialog):
         login = app.login if app else ""
         name = (self.nick.text() or login or "Я").strip()
         path = app.own_avatar_path() if app else None
-        self.av_pic.setPixmap(avatar(name, login, 64, None, path))
+        self.av_pic.setIcon(QIcon(avatar(name, login, 64, None, path)))
 
     def choose_avatar(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -629,6 +900,7 @@ class OwnDialog(QDialog):
         self._select(self.language2, info.get("language2") or 0)
         self.homepage.setText(info.get("homepage") or "")
         self.email.setText(info.get("email") or "")
+        self.email2.setText(info.get("email2") or "")
         self.interests.setText(info.get("interests") or "")
         self.company.setText(info.get("company") or "")
         self.department.setText(info.get("department") or "")
@@ -664,6 +936,7 @@ class OwnDialog(QDialog):
             "language2": int(self.language2.currentData() or 0),
             "homepage": self.homepage.text().strip(),
             "email": self.email.text().strip(),
+            "email2": self.email2.text().strip(),
             "interests": self.interests.text().strip(),
             "company": self.company.text().strip(),
             "department": self.department.text().strip(),

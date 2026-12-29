@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "0.99-2"
+VERSION = "0.99-3"
 OUT = ROOT / "dist" / f"bimoid-gko_{VERSION}_all.deb"
 
 CONTROL = f"""Package: bimoid-gko
@@ -18,6 +18,7 @@ Section: net
 Priority: optional
 Architecture: all
 Depends: python3, python3-pyqt5, python3-pyqt5.qtsvg
+Recommends: python3-xlib, libxss1
 Maintainer: SlayerSS
 Homepage: https://it.nojabrsk.info/
 Description: Клиент Bimoid для Red OS и Astra Linux

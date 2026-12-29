@@ -249,6 +249,7 @@ class RosterWindow(QMainWindow):
         self.offline_action = QAction("Показывать не в сети", self, checkable=True)
         self.offline_action.setChecked(bool(app.cfg.get("show_offline", True)))
         self.offline_action.toggled.connect(self.toggle_offline)
+        menu.addAction("Поиск сообщений…", lambda: app.search_messages())
         menu.addAction(self.offline_action)
         menu.addAction("Настройки…", app.open_settings)
         menu.addAction("Проверить обновление…", lambda: app.check_updates(True))
@@ -288,6 +289,12 @@ class RosterWindow(QMainWindow):
         self.search.textChanged.connect(lambda _t: self.schedule())
         self.search.returnPressed.connect(self.open_first)
         sw.addWidget(self.search)
+        history = QToolButton()
+        history.setText("⌕")
+        history.setToolTip("Поиск по всем сообщениям (Ctrl+Shift+F)")
+        history.setStyleSheet("font-size: 19pt; padding: 2px 6px;")
+        history.clicked.connect(lambda: app.search_messages())
+        sw.addWidget(history)
         col.addWidget(search_wrap)
 
         self.tree = QTreeWidget()
@@ -321,7 +328,13 @@ class RosterWindow(QMainWindow):
         col.addWidget(foot)
         self.restyle()
 
-        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self.search.setFocus)
+        QShortcut(QKeySequence("F3"), self).activated.connect(self.search.setFocus)
+        QShortcut(QKeySequence("F5"), self).activated.connect(app.open_search)
+        QShortcut(QKeySequence("F7"), self).activated.connect(app.open_settings)
+        QShortcut(QKeySequence("Ctrl+Shift+F"), self).activated.connect(lambda: app.search_messages())
+        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(
+            lambda: app.search_messages(app.chat.current_key()) if app.joined else app.search_messages()
+        )
         QShortcut(QKeySequence("Ctrl+N"), self).activated.connect(app.add_contact_dialog)
         QShortcut(QKeySequence("Ctrl+Q"), self).activated.connect(app.quit)
         self.timer = QTimer(self)
@@ -526,6 +539,8 @@ class RosterWindow(QMainWindow):
             title = {"tmp": "Не в списке", 0: "Контакты"}.get(gid) or app.groups.get(gid, "Контакты")
             online = sum(1 for p in people if p.status >= 0)
             people.sort(key=lambda p: (-p.unread, p.status < 0, p.name.casefold()))
+            if app.cfg.get("recent_first"):
+                people.sort(key=lambda p: -p.last_time)
             if self.rail:
                 for person in people:
                     child = QTreeWidgetItem()
@@ -621,7 +636,7 @@ class RosterWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.app.save_geometry()
-        if self.app.tray_available() and not self.app.quitting:
+        if self.app.cfg.get("close_to_tray", True) and self.app.tray_available() and not self.app.quitting:
             event.ignore()
             self.hide()
             self.app.hint_tray()

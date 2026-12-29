@@ -1,6 +1,6 @@
 Name:           bimoid-gko
 Version:        0.99
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Клиент Bimoid для Red OS и Astra Linux
 License:        LicenseRef-SlayerSS
 URL:            https://it.nojabrsk.info/
@@ -8,7 +8,9 @@ Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
 Requires:       python3
 Requires:       python3-qt5
-Requires:       qt5-qttranslations
+Recommends:     qt5-qttranslations
+Recommends:     python3-xlib
+Recommends:     libXScrnSaver
 
 %description
 Клиент мессенджера Bimoid для Red OS и Astra Linux.

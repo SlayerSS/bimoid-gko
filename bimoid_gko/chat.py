@@ -162,7 +162,7 @@ class Composer(QTextEdit):
         self.setFocus()
 
     def _put_smile(self, cursor, filename: str):
-        path = emoji.path_for(filename) if filename else None
+        path = emoji.path_for(filename) if filename and not self.page.app.cfg.get("text_emoji") else None
         if path is None or not path.is_file():
             cursor.insertText(emoji.code_for(filename) if filename else "")
             return
@@ -175,10 +175,20 @@ class Composer(QTextEdit):
         cursor.insertImage(fmt)
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+        enter = event.key() in (Qt.Key_Return, Qt.Key_Enter)
+        if not enter:
+            self.last_enter = 0
+        if enter:
             shift = bool(event.modifiers() & Qt.ShiftModifier)
             ctrl = bool(event.modifiers() & Qt.ControlModifier)
-            if self.page.app.cfg.get("enter_sends", True):
+            if self.page.app.cfg.get("double_enter") and not shift and not ctrl:
+                now = time.monotonic()
+                if not event.isAutoRepeat() and now - getattr(self, "last_enter", 0) < .5:
+                    self.last_enter = 0
+                    self.page.send()
+                    return
+                self.last_enter = now
+            elif self.page.app.cfg.get("enter_sends", True):
                 if not shift:
                     self.page.send()
                     return
@@ -293,7 +303,8 @@ class Bubble(QWidget):
 
     def restyle(self):
         mine = self.mine
-        alone = emoji.lone_files(self.raw)
+        plain = self.page.app.cfg.get("text_emoji")
+        alone = [] if plain else emoji.lone_files(self.raw)
         self._plain = bool(alone) and len(alone) <= 3
         if self._plain:
             self.frame.setStyleSheet(
@@ -319,7 +330,7 @@ class Bubble(QWidget):
             lines = (self.raw or "").splitlines() or [""]
             widest = max(metrics.horizontalAdvance(line) for line in lines)
             self.body.setMinimumWidth(min(BUBBLE_MAX, widest + 4))
-            html_text = emoji.render(self.raw, 16).replace("<a ", f'<a style="color:{link};" ')
+            html_text = emoji.render(self.raw, 16, smiles=not plain).replace("<a ", f'<a style="color:{link};" ')
             self.body.setText(html_text)
         if self._plain:
             self.stamp.setStyleSheet(f"color: {theme.MUTED}; font-size: 8pt; background: transparent;")
@@ -887,6 +898,10 @@ class ChatPage(QWidget):
         more.clicked.connect(self._menu)
         hl.addWidget(self.pic)
         hl.addLayout(names, 1)
+        search = QPushButton("Поиск")
+        search.setObjectName("flat")
+        search.clicked.connect(lambda: app.search_messages(self.key))
+        hl.addWidget(search)
         hl.addWidget(info)
         hl.addWidget(more)
         col.addWidget(head)
@@ -957,12 +972,14 @@ class ChatPage(QWidget):
         self.empty.setObjectName("muted")
         self.feed_lay.insertWidget(0, self.empty)
 
-        self.find_bar = QLineEdit()
-        self.find_bar.setPlaceholderText("Поиск в переписке")
-        self.find_bar.setClearButtonEnabled(True)
-        self.find_bar.textChanged.connect(self._find)
-        self.find_bar.hide()
-        col.addWidget(self.find_bar)
+        self.back_to_chat = QPushButton("Вернуться к последним сообщениям")
+        self.back_to_chat.clicked.connect(self.leave_context)
+        self.back_to_chat.hide()
+        col.addWidget(self.back_to_chat)
+        self.archive = QScrollArea()
+        self.archive.setWidgetResizable(True)
+        self.archive.hide()
+        col.addWidget(self.archive, 1)
 
         foot = QFrame()
         foot.setObjectName("footer")
@@ -1017,6 +1034,14 @@ class ChatPage(QWidget):
         self.send_btn.hide()
         pill.addWidget(self.input, 1)
         pill.addWidget(self.smile, 0, Qt.AlignBottom)
+        self.quick = QToolButton()
+        self.quick.setText("≡")
+        self.quick.setToolTip("Готовые ответы")
+        self.quick.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self.quick)
+        menu.aboutToShow.connect(self.populate_replies)
+        self.quick.setMenu(menu)
+        fl.addWidget(self.quick, 0, Qt.AlignBottom)
         fl.addWidget(self.attach, 0, Qt.AlignBottom)
         fl.addWidget(self.shot, 0, Qt.AlignBottom)
         fl.addWidget(self.pill, 1)
@@ -1036,8 +1061,8 @@ class ChatPage(QWidget):
             self.input.set_message(saved)
             self.input.blockSignals(False)
         self._sync_send()
-        QShortcut(QKeySequence("Ctrl+F"), self, self._toggle_find)
-        QShortcut(QKeySequence("Escape"), self.find_bar, self.find_bar.hide)
+        QShortcut(QKeySequence("Alt+S"), self, self.send)
+        QShortcut(QKeySequence("Alt+D"), self, self.attach.click)
         self.load_history()
         self.refresh()
 
@@ -1097,6 +1122,9 @@ class ChatPage(QWidget):
         person = self.person()
         if record and person is not None:
             self.app.history.forget(person.account, person.tid, record)
+            transient = self.app.volatile.get(self.key, [])
+            if record in transient:
+                transient.remove(record)
         uid = (record or {}).get("uid")
         if uid is not None:
             self.bubbles.pop(int(uid), None)
@@ -1122,20 +1150,39 @@ class ChatPage(QWidget):
             self.app.send_paths(self.key, paths)
             event.acceptProposedAction()
 
-    def _toggle_find(self):
-        self.find_bar.setVisible(not self.find_bar.isVisible())
-        if self.find_bar.isVisible():
-            self.find_bar.setFocus()
-            self.find_bar.selectAll()
+    def show_context(self, rows, mid):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        for row_id, record in rows:
+            if row_id == mid:
+                stamp = datetime.fromtimestamp(record["t"]).strftime("%d.%m.%Y")
+                marker = QLabel("Найденное сообщение · " + stamp)
+                marker.setAlignment(Qt.AlignCenter)
+                marker.setStyleSheet("background: #2044CB; color: white; padding: 6px;")
+                layout.addWidget(marker)
+            bubble = Bubble(self, record, False)
+            layout.addWidget(bubble)
+            if row_id == mid:
+                target = bubble
+                target.frame.setStyleSheet(target.frame.styleSheet() +
+                                           "QFrame#bubble { border: 2px solid #3986FF; }")
+        layout.addStretch()
+        self.archive.setWidget(panel)
+        self.scroll.hide()
+        self.down_btn.hide()
+        self.archive.show()
+        self.back_to_chat.setText("Вернуться к последним сообщениям")
+        self.back_to_chat.show()
+        QTimer.singleShot(0, lambda: self.archive.widget() is panel and
+                          self.archive.ensureWidgetVisible(target, 0, 100))
 
-    def _find(self, text: str):
-        needle = (text or "").casefold().strip()
-        if not needle:
-            return
-        for widget in self.feed.findChildren(Bubble):
-            if needle in (widget.raw or "").casefold():
-                self.scroll.ensureWidgetVisible(widget)
-                return
+    def leave_context(self):
+        self.archive.hide()
+        if self.app.chat.is_reading(self.key):
+            self.app.mark_read(self.key)
+        self.back_to_chat.hide()
+        self.scroll.show()
+        self.scroll_down()
 
     def _range_changed(self, _lo, hi):
         if self.stick:
@@ -1154,6 +1201,23 @@ class ChatPage(QWidget):
         self.shot.setIcon(stroke_icon(ICON_SHOT, 22, theme.MUTED))
         self.smile.setIcon(stroke_icon(ICON_SMILE.format(color=theme.MUTED), 22, theme.MUTED))
         self.input.restyle()
+
+    def populate_replies(self):
+        menu = self.quick.menu()
+        menu.clear()
+        for line in self.app.cfg.get("replies", "Привет!\nПока!").splitlines():
+            text = line.strip()
+            if text:
+                menu.addAction(text.replace("&", "&&"), lambda checked=False, s=text: self.reply(s))
+        if not menu.actions():
+            menu.addAction("Добавить ответы в настройках…", self.app.open_settings)
+
+    def reply(self, text):
+        if self.app.cfg.get("instant_reply"):
+            self.app.send_message(self.key, text)
+        else:
+            self.input.insertPlainText(text)
+            self.input.setFocus()
 
     def _sync_send(self):
         self.send_btn.setVisible(bool(self.input.message_text().strip()))
@@ -1259,7 +1323,12 @@ class ChatPage(QWidget):
         person = self.person()
         if person is None:
             return
-        rows = self.app.history.read(person.account, person.tid, 400)
+        limit = max(person.unread, self.app.cfg.get("recent_count", 400))
+        rows = self.app.history.read(person.account, person.tid, limit) if limit else []
+        transient = self.app.volatile.get(person.key(), [])
+        if transient and limit:
+            rows.extend(transient[-limit:])
+            rows.sort(key=lambda row: row.get("t", 0))
         done = {row.get("uid") for row in rows if row.get("kind") == "dlv"}
         for record in rows:
             if record.get("kind") == "dlv":
@@ -1270,6 +1339,10 @@ class ChatPage(QWidget):
         QTimer.singleShot(0, self.scroll_down)
 
     def add(self, record: dict, scroll: bool = True):
+        if scroll and not self.archive.isHidden() and record.get("mine"):
+            self.leave_context()
+        elif scroll and not self.archive.isHidden():
+            self.back_to_chat.setText("Новые сообщения · Вернуться к переписке")
         self.empty.hide()
         ts = int(record.get("t", time.time()))
         day = datetime.fromtimestamp(ts).date()
@@ -1379,6 +1452,7 @@ class ChatPage(QWidget):
             self.app.send_typing(self.key, False)
 
     def clear_feed(self):
+        self.leave_context()
         while self.feed_lay.count() > 1:
             item = self.feed_lay.takeAt(0)
             widget = item.widget()
@@ -1415,11 +1489,17 @@ class ChatWindow(QMainWindow):
         self.tabs.tabCloseRequested.connect(self.close_index)
         self.tabs.currentChanged.connect(self.current_changed)
         self.setCentralWidget(self.tabs)
-        QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(lambda: self.close_index(self.tabs.currentIndex()))
-        QShortcut(QKeySequence("Ctrl+Tab"), self).activated.connect(lambda: self.step(1))
-        QShortcut(QKeySequence("Ctrl+PgDown"), self).activated.connect(lambda: self.step(1))
-        QShortcut(QKeySequence("Ctrl+Shift+Tab"), self).activated.connect(lambda: self.step(-1))
-        QShortcut(QKeySequence("Ctrl+PgUp"), self).activated.connect(lambda: self.step(-1))
+        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(lambda: app.search_messages(self.current_key()))
+        QShortcut(QKeySequence("Ctrl+Shift+F"), self).activated.connect(lambda: app.search_messages())
+        for n in range(9):
+            QShortcut(QKeySequence(f"Alt+{n+1}"), self.tabs).activated.connect(
+                lambda i=n: self.tabs.setCurrentIndex(i) if i < self.tabs.count() else None
+            )
+        QShortcut(QKeySequence("Ctrl+W"), self.tabs).activated.connect(lambda: self.close_index(self.tabs.currentIndex()))
+        QShortcut(QKeySequence("Ctrl+Tab"), self.tabs).activated.connect(lambda: self.step(1))
+        QShortcut(QKeySequence("Ctrl+PgDown"), self.tabs).activated.connect(lambda: self.step(1))
+        QShortcut(QKeySequence("Ctrl+Shift+Tab"), self.tabs).activated.connect(lambda: self.step(-1))
+        QShortcut(QKeySequence("Ctrl+PgUp"), self.tabs).activated.connect(lambda: self.step(-1))
         QShortcut(QKeySequence("Esc"), self).activated.connect(self.close)
 
     def step(self, delta: int):
@@ -1494,7 +1574,9 @@ class ChatWindow(QMainWindow):
         if self.current_key() != key:
             return False
         window = self.app.roster if self.app.joined else self
-        return window.isVisible() and window.isActiveWindow() and not window.isMinimized()
+        page = self.pages.get(key)
+        return (page is not None and page.archive.isHidden() and window.isVisible()
+                and window.isActiveWindow() and not window.isMinimized())
 
     def update_tab(self, key):
         page = self.pages.get(key)
@@ -1547,4 +1629,6 @@ class ChatWindow(QMainWindow):
         self.app.save_geometry()
         for page in self.pages.values():
             page.stop_typing()
+        if self.app.cfg.get("close_tabs"):
+            self.app.close_all_chats()
         event.accept()

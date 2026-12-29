@@ -10,7 +10,7 @@ from pathlib import Path
 from PyQt5.QtCore import QByteArray, QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PyQt5.QtSvg import QSvgRenderer
-from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
 from bimoid_gko import __author__, __city__, __org__, __site__, store, theme
 
@@ -237,7 +237,7 @@ def wordmark(width: int = 400) -> QPixmap:
     pm = QPixmap(int(width * ratio), int(height * ratio))
     pm.fill(Qt.transparent)
     if not _paint_svg(pm, _SVG):
-        return _bubble(64, 0, True)
+        return _bubble(64, 0, theme.BRAND)
     pm.setDevicePixelRatio(ratio)
     return pm
 
@@ -263,21 +263,21 @@ def _icon_painter(kind: str):
 
 
 def preview(kind: str, size: int = 48) -> QPixmap:
-    return _icon_painter(kind)(size, 0, True)
+    return _icon_painter(kind)(size, 0, theme.BRAND)
 
 
 def app_pixmap(size: int = 64, badge: int = 0, online: bool = True) -> QPixmap:
-    return _icon_painter(ICON)(size, badge, online)
+    return _icon_painter(ICON)(size, badge, theme.BRAND if online else "#8E9BA8")
 
 
-def _bubble(size: int, badge: int, online: bool) -> QPixmap:
+def _bubble(size: int, badge: int, color: str) -> QPixmap:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
     s = size / 64.0
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor(theme.BRAND if online else "#8E9BA8"))
+    p.setBrush(QColor(color))
     p.drawRoundedRect(QRectF(0, 0, size, size), 14 * s, 14 * s)
     path = QPainterPath()
     path.addRoundedRect(QRectF(13 * s, 15 * s, 38 * s, 26 * s), 7 * s, 7 * s)
@@ -288,7 +288,7 @@ def _bubble(size: int, badge: int, online: bool) -> QPixmap:
     tail.closeSubpath()
     p.setBrush(QColor("#FFFFFF"))
     p.drawPath(path.united(tail))
-    p.setBrush(QColor(theme.BRAND if online else "#8E9BA8"))
+    p.setBrush(QColor(color))
     for x in (24, 32, 40):
         p.drawEllipse(QRectF((x - 2.6) * s, 25.4 * s, 5.2 * s, 5.2 * s))
     _badge(p, size, badge)
@@ -296,20 +296,20 @@ def _bubble(size: int, badge: int, online: bool) -> QPixmap:
     return pm
 
 
-def _tile(p: QPainter, size: int, online: bool) -> float:
+def _tile(p: QPainter, size: int, color: str) -> float:
     s = size / 64.0
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor(theme.BRAND if online else "#8E9BA8"))
+    p.setBrush(QColor(color))
     p.drawRoundedRect(QRectF(0, 0, size, size), 14 * s, 14 * s)
     return s
 
 
-def _plane(size: int, badge: int, online: bool) -> QPixmap:
+def _plane(size: int, badge: int, color: str) -> QPixmap:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    s = _tile(p, size, online)
+    s = _tile(p, size, color)
     p.setBrush(QColor("#FFFFFF"))
     path = QPainterPath()
     path.moveTo(16 * s, 34 * s)
@@ -323,15 +323,15 @@ def _plane(size: int, badge: int, online: bool) -> QPixmap:
     return pm
 
 
-def _lines(size: int, badge: int, online: bool) -> QPixmap:
+def _lines(size: int, badge: int, color: str) -> QPixmap:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    s = _tile(p, size, online)
+    s = _tile(p, size, color)
     p.setBrush(QColor("#FFFFFF"))
     p.drawRoundedRect(QRectF(14 * s, 16 * s, 36 * s, 28 * s), 8 * s, 8 * s)
-    p.setBrush(QColor(theme.BRAND if online else "#8E9BA8"))
+    p.setBrush(QColor(color))
     for y in (24, 30, 36):
         p.drawRoundedRect(QRectF(20 * s, y * s, 24 * s, 3.2 * s), 1.6 * s, 1.6 * s)
     _badge(p, size, badge)
@@ -339,12 +339,12 @@ def _lines(size: int, badge: int, online: bool) -> QPixmap:
     return pm
 
 
-def _double(size: int, badge: int, online: bool) -> QPixmap:
+def _double(size: int, badge: int, color: str) -> QPixmap:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    s = _tile(p, size, online)
+    s = _tile(p, size, color)
     p.setBrush(QColor("#D6E0FF"))
     p.drawRoundedRect(QRectF(18 * s, 14 * s, 30 * s, 20 * s), 6 * s, 6 * s)
     p.setBrush(QColor("#FFFFFF"))
@@ -354,15 +354,15 @@ def _double(size: int, badge: int, online: bool) -> QPixmap:
     return pm
 
 
-def _pin(size: int, badge: int, online: bool) -> QPixmap:
+def _pin(size: int, badge: int, color: str) -> QPixmap:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    s = _tile(p, size, online)
+    s = _tile(p, size, color)
     p.setBrush(QColor("#FFFFFF"))
     p.drawEllipse(QRectF(22 * s, 16 * s, 20 * s, 20 * s))
-    p.setBrush(QColor(theme.BRAND if online else "#8E9BA8"))
+    p.setBrush(QColor(color))
     p.drawEllipse(QRectF(28 * s, 22 * s, 8 * s, 8 * s))
     path = QPainterPath()
     path.moveTo(26 * s, 34 * s)
@@ -401,23 +401,11 @@ def app_icon(badge: int = 0, online: bool = True) -> QIcon:
     return icon
 
 
-def tray_icon(badge: int, online: bool, pulse: float) -> QIcon:
-    """Значок у часов: при непрочитанных слегка дышит размером."""
-    pulse = max(0.0, min(1.0, float(pulse)))
+def tray_icon(green: bool) -> QIcon:
+    color = "#00B653" if green else theme.BRAND
     icon = QIcon()
-    for size in (22, 24, 32, 48, 64):
-        canvas = QPixmap(size, size)
-        canvas.fill(Qt.transparent)
-        painter = QPainter(canvas)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        scale = 0.76 + 0.24 * pulse
-        side = size * scale
-        offset = (size - side) / 2.0
-        source = app_pixmap(size, badge, online)
-        painter.drawPixmap(QRectF(offset, offset, side, side), source, QRectF(0, 0, size, size))
-        painter.end()
-        icon.addPixmap(canvas)
+    for size in (16, 22, 24, 32, 48, 64):
+        icon.addPixmap(_icon_painter(ICON)(size, 0, color))
     return icon
 
 
@@ -451,17 +439,17 @@ class Toast(QFrame):
     clicked = pyqtSignal(object)
     closed = pyqtSignal(object)
 
-    def __init__(self, key, title: str, text: str, pixmap: QPixmap):
+    def __init__(self, key, title: str, text: str, pixmap: QPixmap, persistent: bool):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
         self.key = key
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setObjectName("toast")
         self.setStyleSheet(
-            "QFrame#toast { background: #FFFFFF; border: 1px solid #D5DEE8; border-radius: 14px; }"
-            "QLabel { background: transparent; }"
+            "QFrame#toast { background: #FFFFFF; border: 2px solid #234BDB; border-radius: 12px; }"
+            "QFrame#toast QLabel { background: transparent; color: #14213D; }"
         )
-        self.setFixedWidth(340)
+        self.setFixedWidth(380)
         self.setCursor(QCursor(Qt.PointingHandCursor))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)
@@ -472,15 +460,28 @@ class Toast(QFrame):
         col = QVBoxLayout()
         col.setSpacing(2)
         head = QHBoxLayout()
-        name = QLabel(title)
+        name = QLabel()
+        name.setTextFormat(Qt.PlainText)
         name.setStyleSheet("font-weight: 600;")
+        name.setText(name.fontMetrics().elidedText(" ".join(title.split()), Qt.ElideRight, 168))
         app = QLabel("Bimoid")
-        app.setObjectName("small")
+        app.setStyleSheet("color: #234BDB; font-size: 12px;")
+        dismiss = QToolButton()
+        dismiss.setText("×")
+        dismiss.setToolTip("Закрыть без прочтения")
+        dismiss.setFixedSize(26, 26)
+        dismiss.setStyleSheet("QToolButton { padding: 0; border: none; color: #34405B; font-size: 20px; }"
+                              "QToolButton:hover { background: #E7EDFF; }")
+        dismiss.clicked.connect(self.close)
         head.addWidget(name, 1)
         head.addWidget(app)
-        body = QLabel(text if len(text) <= 160 else text[:157] + "…")
+        head.addWidget(dismiss)
+        text = " ".join(text[:512].split())
+        body = QLabel()
+        body.setTextFormat(Qt.PlainText)
+        body.setText(body.fontMetrics().elidedText(text, Qt.ElideRight, 540))
         body.setWordWrap(True)
-        body.setStyleSheet(f"color: {theme.MUTED};")
+        body.setMaximumHeight(body.fontMetrics().lineSpacing() * 3 + 6)
         col.addLayout(head)
         col.addWidget(body)
         lay.addWidget(pic, 0, Qt.AlignTop)
@@ -488,14 +489,17 @@ class Toast(QFrame):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.close)
-        self.timer.start(7000)
+        self.persistent = persistent
+        if not persistent:
+            self.timer.start(7000)
 
     def enterEvent(self, event):
         self.timer.stop()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        self.timer.start(3000)
+        if not self.persistent:
+            self.timer.start(3000)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
@@ -513,23 +517,23 @@ class ToastManager:
         self.on_click = on_click
         self.toasts: list[Toast] = []
 
-    def show(self, key, title: str, text: str, pixmap: QPixmap) -> None:
+    def show(self, key, title: str, text: str, pixmap: QPixmap, persistent=False) -> None:
         for toast in list(self.toasts):
             if toast.key == key:
                 toast.close()
-        toast = Toast(key, title, text, pixmap)
+        toast = Toast(key, title, text, pixmap, persistent)
         toast.clicked.connect(self.on_click)
         toast.closed.connect(self._closed)
         self.toasts.append(toast)
-        while len(self.toasts) > 4:
-            self.toasts[0].close()
-        toast.adjustSize()
+        if not persistent:
+            for old in self.toasts[:-4]:
+                if not old.persistent:
+                    old.close()
         self._layout()
-        toast.show()
 
     def close_for(self, key) -> None:
         for toast in list(self.toasts):
-            if toast.key == key:
+            if key is None or toast.key == key:
                 toast.close()
 
     def _closed(self, toast) -> None:
@@ -543,8 +547,12 @@ class ToastManager:
             return
         area: QRect = screen.availableGeometry()
         y = area.bottom() - 16
-        for toast in reversed(self.toasts):
+        for index, toast in enumerate(reversed(self.toasts)):
             toast.adjustSize()
             y -= toast.height()
+            if index >= 4 or y < area.top():
+                toast.hide()
+                continue
             toast.move(QPoint(area.right() - toast.width() - 16, y))
+            toast.show()
             y -= 10
