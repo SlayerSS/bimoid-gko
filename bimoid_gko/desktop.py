@@ -33,7 +33,7 @@ class Desktop:
         self.idle = None
         self.error = ""
         if QApplication.platformName() != "xcb" or os.getenv("XDG_SESSION_TYPE") == "wayland":
-            self.error = "Глобальные сочетания и автостатусы доступны в X11."
+            self.error = "Глобальные сочетания и автоматические статусы недоступны в этом сеансе."
             return
         try:
             from Xlib.display import Display
@@ -42,7 +42,7 @@ class Desktop:
             self.notifier = QSocketNotifier(self.display.fileno(), QSocketNotifier.Read, app)
             self.notifier.activated.connect(self.dispatch)
         except Exception:
-            self.error = "Для глобальных сочетаний нужен python3-xlib и сеанс X11."
+            self.error = "Глобальные сочетания и автоматические статусы недоступны на этом компьютере."
             return
         try:
             x11 = C.CDLL("libX11.so.6")

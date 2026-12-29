@@ -180,7 +180,7 @@ class LoginWindow(QWidget):
         self.remember = QCheckBox("Запомнить пароль")
         self.remember.setChecked(bool(cfg.get("remember", True)))
         self.autologin = QCheckBox("Входить автоматически")
-        self.autologin.setChecked(bool(cfg.get("autologin", True)))
+        self.autologin.setChecked(bool(cfg.get("autologin", False)))
         self.autostart = QCheckBox("Запускать при входе в систему")
         self.autostart.setChecked(store.autostart_enabled())
         self.autostart.toggled.connect(store.set_autostart)
@@ -763,6 +763,7 @@ class App(QObject):
             self.contact_event(person, "offline", "Вышел из сети")
         person.status = -1
         person.typing = False
+        self.toasts.close_for(person.key(), typing_only=True)
         self.person_changed(person.key(), resort=True)
 
     def save_messages(self, person):
@@ -773,7 +774,7 @@ class App(QObject):
             return self.history.append(person.account, person.tid, record)
         # Без записи на диск сообщение должно остаться доступным до открытия чата.
         rows = self.volatile.setdefault(person.key(), [])
-        if any(row["uid"] == record["uid"] and row["mine"] == record["mine"] for row in rows):
+        if record["uid"] and any(row["uid"] == record["uid"] and row["mine"] == record["mine"] for row in rows):
             return False
         rows.append(record)
         del rows[:-1000]
@@ -824,6 +825,7 @@ class App(QObject):
         if report:
             self.note_read_receipt(person, int(uid))
         person.typing = False
+        self.toasts.close_for(person.key(), typing_only=True)
         person.last_text = text
         person.last_time = int(when)
         person.last_mine = False
@@ -831,6 +833,8 @@ class App(QObject):
         if page is not None:
             page.add(record)
         if self.chat.is_reading(person.key()):
+            if not self.cfg.get("inactive_only") and self.allow_popup(person):
+                self.show_popup(person, text, persistent=False)
             if self.cfg.get("sound_active"):
                 self.play_sound()
             self.person_changed(person.key(), resort=True)
@@ -877,8 +881,13 @@ class App(QObject):
         person = self.person_by(account, tid)
         if person is None:
             return
-        if active and not person.typing and not self.chat.is_reading(person.key()):
-            self.contact_event(person, "typing", "Печатает сообщение…")
+        if not active:
+            self.toasts.close_for(person.key(), typing_only=True)
+        elif (not person.typing and self.cfg.get("popup_typing", True)
+              and self.allow_popup(person) and person.privacy != 3):
+            self.toasts.show(person.key(), person.name, "Печатает сообщение…",
+                             avatar(person.name, person.account, 40, person.status, person.avatar_path()),
+                             typing=True)
         person.typing = bool(active)
         person.typing_until = time.time() + 12
         self.person_changed(person.key())
@@ -1185,6 +1194,7 @@ class App(QObject):
         self.roster.schedule()
 
     def mark_all_offline(self):
+        self.toasts.close_for(None, typing_only=True)
         for person in self.people.values():
             person.status = -1
             person.typing = False
@@ -1196,6 +1206,7 @@ class App(QObject):
         for person in self.people.values():
             if person.typing and now > person.typing_until:
                 person.typing = False
+                self.toasts.close_for(person.key(), typing_only=True)
                 self.person_changed(person.key())
 
     def person_changed(self, key, resort: bool = False):
@@ -1219,7 +1230,7 @@ class App(QObject):
 
     def system_line(self, person, text: str):
         record = {"kind": "sys", "text": text, "t": int(time.time())}
-        if self.cfg.get("history_service", True):
+        if self.cfg.get("history_service", False):
             self.history.append(person.account, person.tid, record)
         self.play_sound("service")
         page = self.chat.page(person.key(), create=False)
@@ -1269,11 +1280,12 @@ class App(QObject):
     def open_from_toast(self, key):
         self.open_chat(key)
 
-    def mark_read(self, key):
+    def mark_read(self, key, *, keep_popups=False):
         person = self.people.get(key)
         if person is None:
             return
-        self.toasts.close_for(key)
+        if not keep_popups:
+            self.toasts.close_for(key)
         self.flush_receipts(person)
         if person.unread:
             person.unread = 0
@@ -1983,7 +1995,7 @@ class App(QObject):
             self.roster.show()
 
     def apply_settings(self, dialog):
-        prefs = ("notify", "notify_persistent", "preview", "known_only", "inactive_only", "quiet_popups")
+        prefs = ("popup_typing", "notify", "notify_persistent", "preview", "known_only", "inactive_only", "quiet_popups")
         previous = tuple(self.cfg.get(k) for k in prefs)
         security = ("contacts_only", "challenge", "question", "answers", "transport_only")
         filters = tuple(self.cfg.get(k) for k in security)
@@ -2074,24 +2086,26 @@ class App(QObject):
     def contact_event(self, person, event, text):
         if person.temporary:
             return
-        if event != "typing":
-            self.play_sound(event)
+        self.play_sound(event)
         if self.cfg.get("popup_" + event) and not person.unread and self.allow_popup(person):
             self.toasts.show(person.key(), person.name, text,
                              avatar(person.name, person.account, 40, person.status, person.avatar_path()))
+
+    def show_popup(self, person, text, persistent):
+        preview = text if self.cfg.get("preview", True) else "Новое сообщение"
+        self.toasts.show(
+            person.key(), person.name, preview,
+            avatar(person.name, person.account, 40, person.status, person.avatar_path()),
+            persistent=persistent,
+        )
 
     def notify(self, person, text: str, message=False):
         shown = self.allow_popup(person)
         auto_read = shown and message and self.cfg.get("read_on_popup")
         if auto_read:
-            self.mark_read(person.key())
+            self.mark_read(person.key(), keep_popups=True)
         if shown:
-            preview = text if self.cfg.get("preview", True) else "Новое сообщение"
-            self.toasts.show(
-                person.key(), person.name, preview,
-                avatar(person.name, person.account, 40, person.status, person.avatar_path()),
-                persistent=bool(self.cfg.get("notify_persistent", False) and not auto_read),
-            )
+            self.show_popup(person, text, self.cfg.get("notify_persistent", False) and not auto_read)
         self.play_sound()
         if not auto_read and self.cfg.get("task_alert", True):
             target = self.chat if self.chat.isVisible() else self.roster
@@ -2103,14 +2117,14 @@ class App(QObject):
                 return
             if self.cfg.get("quiet_sounds") and self.my_status in (8, 9, 10):
                 return
-            volume = _cfg_int(self.cfg, "volume", 80)
+            volume = _cfg_int(self.cfg, "volume", 100)
         else:
             volume = preview_volume
         volume = max(0, min(100, volume))
         if not volume:
             return
         now = time.time()
-        if preview_volume is None and now - self.last_sound < 1.5:
+        if preview_volume is None and event != "message" and now - self.last_sound < 1.5:
             return
         self.last_sound = now
         name = {"sent": "complete", "online": "service-login", "offline": "service-logout",

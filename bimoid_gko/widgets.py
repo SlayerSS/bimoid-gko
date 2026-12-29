@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from PyQt5.QtCore import QByteArray, QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PyQt5.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
@@ -154,6 +154,10 @@ def message_checks(delivered: bool, color: str = "#D6E6FB") -> QPixmap:
     return pm
 
 
+ICON_REPLIES = (
+    '<path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3Z"/>'
+    '<path d="M7 9h10M7 13h6"/>'
+)
 ICON_CLIP = (
     '<path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l8.57-8.57'
     'A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'
@@ -444,10 +448,10 @@ class Toast(QFrame):
         self.key = key
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setObjectName("toast")
         self.setStyleSheet(
-            "QFrame#toast { background: #FFFFFF; border: 2px solid #234BDB; border-radius: 12px; }"
-            "QFrame#toast QLabel { background: transparent; color: #14213D; }"
+            f"QFrame#toast QLabel {{ background: transparent; color: {theme.TEXT}; }}"
         )
         self.setFixedWidth(380)
         self.setCursor(QCursor(Qt.PointingHandCursor))
@@ -463,23 +467,22 @@ class Toast(QFrame):
         name = QLabel()
         name.setTextFormat(Qt.PlainText)
         name.setStyleSheet("font-weight: 600;")
-        name.setText(name.fontMetrics().elidedText(" ".join(title.split()), Qt.ElideRight, 168))
+        self.name_label = name
+        self.picture = pic
         app = QLabel("Bimoid")
-        app.setStyleSheet("color: #234BDB; font-size: 12px;")
+        app.setStyleSheet(f"color: {theme.ACCENT}; font-size: 12px;")
         dismiss = QToolButton()
         dismiss.setText("×")
         dismiss.setToolTip("Закрыть без прочтения")
         dismiss.setFixedSize(26, 26)
-        dismiss.setStyleSheet("QToolButton { padding: 0; border: none; color: #34405B; font-size: 20px; }"
-                              "QToolButton:hover { background: #E7EDFF; }")
+        dismiss.setStyleSheet(f"QToolButton {{ padding: 0; border: none; color: {theme.MUTED}; font-size: 20px; }}"
+                              f"QToolButton:hover {{ background: {theme.HOVER}; border-radius: 6px; }}")
         dismiss.clicked.connect(self.close)
         head.addWidget(name, 1)
         head.addWidget(app)
         head.addWidget(dismiss)
-        text = " ".join(text[:512].split())
-        body = QLabel()
+        body = self.body = QLabel()
         body.setTextFormat(Qt.PlainText)
-        body.setText(body.fontMetrics().elidedText(text, Qt.ElideRight, 540))
         body.setWordWrap(True)
         body.setMaximumHeight(body.fontMetrics().lineSpacing() * 3 + 6)
         col.addLayout(head)
@@ -489,9 +492,34 @@ class Toast(QFrame):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.close)
+        self.update_message(title, text, pixmap, persistent)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(theme.ACCENT), 2))
+        painter.setBrush(QColor(theme.SURFACE))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 11, 11)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Обрезаем фон и на рабочих столах без композитного менеджера.
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), 12, 12)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+    def update_message(self, title, text, pixmap, persistent):
+        self.picture.setPixmap(pixmap)
+        title = " ".join(title.split())
+        self.name_label.setText(self.name_label.fontMetrics().elidedText(title, Qt.ElideRight, 168))
+        text = " ".join(text[:512].split())
+        self.body.setText(self.body.fontMetrics().elidedText(text, Qt.ElideRight, 540))
         self.persistent = persistent
-        if not persistent:
+        self.timer.stop()
+        if not persistent and not self.underMouse():
             self.timer.start(7000)
+        self.layout().activate()
+        self.update()
 
     def enterEvent(self, event):
         self.timer.stop()
@@ -517,11 +545,10 @@ class ToastManager:
         self.on_click = on_click
         self.toasts: list[Toast] = []
 
-    def show(self, key, title: str, text: str, pixmap: QPixmap, persistent=False) -> None:
-        for toast in list(self.toasts):
-            if toast.key == key:
-                toast.close()
+    def show(self, key, title: str, text: str, pixmap: QPixmap, persistent=False, typing=False) -> None:
+        self.close_for(key, typing_only=True)
         toast = Toast(key, title, text, pixmap, persistent)
+        toast.typing = typing
         toast.clicked.connect(self.on_click)
         toast.closed.connect(self._closed)
         self.toasts.append(toast)
@@ -530,10 +557,11 @@ class ToastManager:
                 if not old.persistent:
                     old.close()
         self._layout()
+        toast.raise_()
 
-    def close_for(self, key) -> None:
+    def close_for(self, key, typing_only=False) -> None:
         for toast in list(self.toasts):
-            if key is None or toast.key == key:
+            if (key is None or toast.key == key) and (not typing_only or toast.typing):
                 toast.close()
 
     def _closed(self, toast) -> None:

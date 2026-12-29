@@ -27,7 +27,7 @@ from PyQt5.QtWidgets import (
 
 from bimoid_gko import theme
 from bimoid_gko import protocol as P
-from bimoid_gko.widgets import SiteCredit, app_icon, avatar, short_time, status_dot
+from bimoid_gko.widgets import stroke_icon, SiteCredit, app_icon, avatar, short_time, status_dot
 
 OWN_STATUSES = (
     (0, "В сети"),
@@ -290,9 +290,13 @@ class RosterWindow(QMainWindow):
         self.search.returnPressed.connect(self.open_first)
         sw.addWidget(self.search)
         history = QToolButton()
-        history.setText("⌕")
+        self.history_button = history
+        history.setObjectName("flat")
+        history.setAutoRaise(True)
+        history.setCursor(Qt.PointingHandCursor)
+        history.setFixedSize(36, 36)
+        history.setIconSize(QSize(22, 22))
         history.setToolTip("Поиск по всем сообщениям (Ctrl+Shift+F)")
-        history.setStyleSheet("font-size: 19pt; padding: 2px 6px;")
         history.clicked.connect(lambda: app.search_messages())
         sw.addWidget(history)
         col.addWidget(search_wrap)
@@ -398,6 +402,8 @@ class RosterWindow(QMainWindow):
             self.resize(380, max(520, height))
 
     def restyle(self):
+        self.history_button.setIcon(stroke_icon(
+            '<circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/>', 22, theme.MUTED))
         self.search.setStyleSheet(
             f"QLineEdit {{ background: {theme.FIELD}; color: {theme.TEXT}; border: 1px solid transparent;"
             f" border-radius: 10px; padding: 8px 12px; }}"

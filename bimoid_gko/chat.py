@@ -50,7 +50,7 @@ from PyQt5.QtWidgets import (
 )
 
 from bimoid_gko import emoji, files, theme
-from bimoid_gko.widgets import ICON_CLIP, ICON_SHOT, ICON_SMILE, app_icon, avatar, day_title, message_checks, status_dot, stroke_icon
+from bimoid_gko.widgets import ICON_CLIP, ICON_REPLIES, ICON_SHOT, ICON_SMILE, app_icon, avatar, day_title, message_checks, status_dot, stroke_icon
 
 GROUP_GAP = 300
 BUBBLE_MAX = 440
@@ -188,7 +188,7 @@ class Composer(QTextEdit):
                     self.page.send()
                     return
                 self.last_enter = now
-            elif self.page.app.cfg.get("enter_sends", True):
+            elif self.page.app.cfg.get("enter_sends", False):
                 if not shift:
                     self.page.send()
                     return
@@ -1035,7 +1035,12 @@ class ChatPage(QWidget):
         pill.addWidget(self.input, 1)
         pill.addWidget(self.smile, 0, Qt.AlignBottom)
         self.quick = QToolButton()
-        self.quick.setText("≡")
+        self.quick.setObjectName("flat")
+        self.quick.setAutoRaise(True)
+        self.quick.setFixedSize(self.attach.size())
+        self.quick.setIconSize(self.attach.iconSize())
+        self.quick.setCursor(Qt.PointingHandCursor)
+        self.quick.setAccessibleName("Готовые ответы")
         self.quick.setToolTip("Готовые ответы")
         self.quick.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(self.quick)
@@ -1197,6 +1202,7 @@ class ChatPage(QWidget):
         self.pill.setStyleSheet(
             f"QFrame#composer {{ background: {theme.FIELD}; border: none; border-radius: 20px; }}"
         )
+        self.quick.setIcon(stroke_icon(ICON_REPLIES, 22, theme.MUTED))
         self.attach.setIcon(stroke_icon(ICON_CLIP, 22, theme.MUTED))
         self.shot.setIcon(stroke_icon(ICON_SHOT, 22, theme.MUTED))
         self.smile.setIcon(stroke_icon(ICON_SMILE.format(color=theme.MUTED), 22, theme.MUTED))
@@ -1205,7 +1211,7 @@ class ChatPage(QWidget):
     def populate_replies(self):
         menu = self.quick.menu()
         menu.clear()
-        for line in self.app.cfg.get("replies", "Привет!\nПока!").splitlines():
+        for line in self.app.cfg.get("replies", "Привет\nПока").splitlines():
             text = line.strip()
             if text:
                 menu.addAction(text.replace("&", "&&"), lambda checked=False, s=text: self.reply(s))
@@ -1323,7 +1329,7 @@ class ChatPage(QWidget):
         person = self.person()
         if person is None:
             return
-        limit = max(person.unread, self.app.cfg.get("recent_count", 400))
+        limit = max(person.unread, self.app.cfg.get("recent_count", 6))
         rows = self.app.history.read(person.account, person.tid, limit) if limit else []
         transient = self.app.volatile.get(person.key(), [])
         if transient and limit:

@@ -93,7 +93,6 @@ def _data_members() -> list[tuple[str, bytes, int]]:
         if not icon.is_file():
             raise SystemExit(f"нет значка {icon}, сначала запустите render_icons.py")
         add(icon, f"./usr/share/icons/hicolor/{size}x{size}/apps/bimoid-gko.png", 0o644)
-    add(ROOT / "bimoid-gko-autostart.desktop", "./etc/xdg/autostart/bimoid-gko.desktop", 0o644)
     add(ROOT / "README.txt", "./usr/share/doc/bimoid-gko/README.txt", 0o644)
     add(ROOT / "LICENSE", "./usr/share/doc/bimoid-gko/copyright", 0o644)
     return items

@@ -963,11 +963,6 @@ class Installer(QDialog):
             USER_MENU.parent.mkdir(parents=True, exist_ok=True)
             USER_MENU.write_text(menu, encoding="utf-8")
             USER_MENU.chmod(0o755)
-            USER_AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
-            USER_AUTOSTART.write_text(
-                _desktop_text(f"{USER_BIN} --autostart", icon_file, "Автозапуск клиента Bimoid"),
-                encoding="utf-8",
-            )
             desk = desktop_dir()
             if desk is not None:
                 link = desk / "bimoid-gko.desktop"

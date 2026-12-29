@@ -39,7 +39,6 @@ mkdir -p %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
 for size in 16 22 24 32 48 64 128 256; do
     mkdir -p %{buildroot}%{_datadir}/icons/hicolor/${size}x${size}/apps
 done
-mkdir -p %{buildroot}/etc/xdg/autostart
 cp -a bimoid_gko %{buildroot}%{_prefix}/lib/bimoid-gko/
 install -m 0755 desktop-shortcut.sh %{buildroot}%{_prefix}/lib/bimoid-gko/desktop-shortcut.sh
 install -m 0755 bin/bimoid-gko %{buildroot}%{_bindir}/bimoid-gko
@@ -49,7 +48,6 @@ install -m 0644 bimoid-gko.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/ap
 for size in 16 22 24 32 48 64 128 256; do
     install -m 0644 icons/${size}.png %{buildroot}%{_datadir}/icons/hicolor/${size}x${size}/apps/bimoid-gko.png
 done
-install -m 0644 bimoid-gko-autostart.desktop %{buildroot}/etc/xdg/autostart/bimoid-gko.desktop
 
 %post
 /usr/bin/update-desktop-database %{_datadir}/applications &>/dev/null || :
@@ -83,7 +81,6 @@ fi
 %{_datadir}/icons/hicolor/64x64/apps/bimoid-gko.png
 %{_datadir}/icons/hicolor/128x128/apps/bimoid-gko.png
 %{_datadir}/icons/hicolor/256x256/apps/bimoid-gko.png
-/etc/xdg/autostart/bimoid-gko.desktop
 
 %changelog
 * Tue Dec 15 2026 SlayerSS - 0.99-2

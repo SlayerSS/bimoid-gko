@@ -89,7 +89,24 @@ DEFAULTS = {
     "ssl": False,
     "login": "",
     "remember": True,
-    "autologin": True,
+    "autologin": False,
+    "away_enabled": True,
+    "away_min": 10,
+    "lock_status": True,
+    "quiet_popups": True,
+    "on_top": True,
+    "known_only": True,
+    "inactive_only": True,
+    "popup_typing": True,
+    "send_typing": True,
+    "history_service": False,
+    "recent_count": 6,
+    "volume": 100,
+    "sound_message": True,
+    "sound_online": True,
+    "sound_offline": True,
+    "sound_service": True,
+    "replies": "Привет\nПока",
     "status": 0,
     "notify": True,
     "notify_persistent": False,
@@ -97,7 +114,7 @@ DEFAULTS = {
     "preview": True,
     "start_hidden": True,
     "show_offline": True,
-    "enter_sends": True,
+    "enter_sends": False,
     "app_icon": "bubble",
     "file_keep_months": 3,
     "folder_warn_gb": 5,
@@ -202,11 +219,7 @@ def autostart_desktop(hidden: bool = False) -> str:
 def set_autostart(enabled: bool) -> None:
     USER_AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
     if enabled:
-        if SYSTEM_AUTOSTART.exists() and not (Path.home() / ".local" / "bin" / "bimoid-gko").is_file():
-            if USER_AUTOSTART.exists():
-                USER_AUTOSTART.unlink()
-        else:
-            USER_AUTOSTART.write_text(autostart_desktop(), encoding="utf-8")
+        USER_AUTOSTART.write_text(autostart_desktop(), encoding="utf-8")
     else:
         USER_AUTOSTART.write_text(autostart_desktop(hidden=True), encoding="utf-8")
 
@@ -281,6 +294,9 @@ class History:
         kind = record.get("kind") or "msg"
         peer = self._peer(account)
         uid = record.get("uid")
+        # Нулевой номер не идентифицирует сообщение. Не теряем следующие входящие.
+        if kind == "msg" and not record.get("mine") and uid == 0:
+            uid = None
         if kind == "dlv" and uid is not None:
             self.db.execute("UPDATE messages SET delivered = 1 WHERE peer = ? AND tid = ? AND uid = ? AND mine = 1", (peer, int(tid), int(uid)))
             self.drop_out(int(uid))

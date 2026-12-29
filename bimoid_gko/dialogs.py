@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QSize, Qt, QTimer
-from PyQt5.QtGui import QIcon, QKeySequence
+from PyQt5.QtCore import QSize, Qt, QTimer, QUrl
+from PyQt5.QtGui import QIcon, QKeySequence, QDesktopServices
 from PyQt5.QtWidgets import (
+    QAction,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -130,7 +131,12 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(480)
         outer = QVBoxLayout(self)
         self.tabs = QTabWidget()
-        self.tabs.setStyleSheet("QTabBar::tab { padding: 9px 7px; font-size: 13px; }")
+        self.tabs.tabBar().setElideMode(Qt.ElideNone)
+        self.tabs.tabBar().setUsesScrollButtons(True)
+        self.tabs.setStyleSheet(
+            "QTabBar::tab, QTabBar::tab:selected { padding: 9px 12px; margin: 3px 2px 0 0;"
+            " font-size: 13px; font-weight: 400; min-width: 60px; }"
+        )
         outer.addWidget(self.tabs)
         pages = []
         for title in ("Общие", "Контакты", "Уведомления", "Сообщения",
@@ -148,16 +154,21 @@ class SettingsDialog(QDialog):
         lay = pages[0]
         self.options = {}
         self.numbers = {}
+        self.standard = {}
 
         def option(key, text, default=False):
+            self.standard[key] = store.DEFAULTS.get(key, default)
             box = QCheckBox(text)
-            box.setChecked(bool(cfg.get(key, default)))
+            box.setChecked(bool(cfg.get(key, self.standard[key])))
             lay.addWidget(box)
             self.options[key] = box
 
         def number(key, text, default, low, high):
             row = QFormLayout()
+            self.standard[key] = store.DEFAULTS.get(key, default)
             value = QSpinBox()
+            value.setButtonSymbols(QSpinBox.NoButtons)
+            value.setFixedWidth(90)
             value.setRange(low, high)
             value.setValue(_cfg_int(cfg, key, default))
             row.addRow(text, value)
@@ -175,8 +186,10 @@ class SettingsDialog(QDialog):
         self.autostart.setChecked(store.autostart_enabled())
         self.start_hidden = QCheckBox("При автозапуске сворачивать к часам")
         self.start_hidden.setChecked(bool(cfg.get("start_hidden", True)))
+        self.start_hidden.setEnabled(self.autostart.isChecked())
+        self.autostart.toggled.connect(self.start_hidden.setEnabled)
         self.autologin = QCheckBox("Входить автоматически")
-        self.autologin.setChecked(bool(cfg.get("autologin", True)))
+        self.autologin.setChecked(bool(cfg.get("autologin", False)))
         self.check_updates = QCheckBox("Проверять обновления при запуске")
         self.check_updates.setChecked(bool(cfg.get("check_updates", True)))
         for w in (self.autostart, self.start_hidden, self.autologin, self.check_updates):
@@ -184,8 +197,8 @@ class SettingsDialog(QDialog):
 
         option("reconnect", "Восстанавливать соединение после обрыва", True)
         section("Статусы")
-        option("away_enabled", "Ставить «Отошёл» при бездействии в X11")
-        number("away_min", "Время бездействия, мин", 10, 1, 240)
+        option("away_enabled", "Ставить «Отошёл» при бездействии")
+        number("away_min", "Через сколько минут", 10, 1, 240)
         option("lock_status", "Ставить «Недоступен» при блокировке экрана")
         option("busy_fullscreen", "Ставить «Занят» в полноэкранных приложениях")
         option("quiet_popups", "Не показывать окна при статусе «Занят», «Недоступен» или «Не беспокоить»")
@@ -216,7 +229,7 @@ class SettingsDialog(QDialog):
         section("События контактов")
         option("popup_online", "Вход в сеть")
         option("popup_offline", "Выход из сети")
-        option("popup_typing", "Начало набора сообщения")
+        option("popup_typing", "Собеседник печатает сообщение")
         section("Индикация")
         option("blink", "Мигать синим и зелёным у часов", True)
         option("task_alert", "Привлекать внимание на панели задач", True)
@@ -286,12 +299,12 @@ class SettingsDialog(QDialog):
         section("История сообщений")
         option("history_known", "Сохранять переписку с контактами", True)
         option("history_other", "Сохранять переписку с остальными пользователями", True)
-        option("history_service", "Сохранять служебные сообщения", True)
-        number("recent_count", "Сообщений при открытии чата (0 — без истории)", 400, 0, 1000)
-        self.path_display = QLineEdit(str(parent.app.history.root))
-        self.path_display.setReadOnly(True)
-        self.path_display.setToolTip("Папка истории текущей учётной записи")
-        lay.addWidget(self.path_display)
+        option("history_service", "Сохранять служебные сообщения", False)
+        number("recent_count", "Сообщений при открытии чата (0 — без истории)", 6, 0, 1000)
+        history_folder = QPushButton("Открыть папку истории")
+        history_folder.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(parent.app.history.root))))
+        lay.addWidget(history_folder)
         section("Файлы")
         self.download = QLineEdit(cfg.get("download_dir") or "")
         self.download.setPlaceholderText("Папка загрузок, по умолчанию «Загрузки/Bimoid»")
@@ -319,11 +332,12 @@ class SettingsDialog(QDialog):
 
         lay = pages[3]
         section("Переписка")
-        self.enter_sends = QCheckBox("Enter — отправить, Shift+Enter — новая строка")
-        self.enter_sends.setChecked(bool(cfg.get("enter_sends", True)))
+        self.enter_sends = QCheckBox("Отправлять сообщение клавишей Enter")
+        self.enter_sends.setChecked(bool(cfg.get("enter_sends", False)))
         self.show_offline = QCheckBox("Показывать контакты не в сети")
         self.show_offline.setChecked(bool(cfg.get("show_offline", True)))
         lay.addWidget(self.enter_sends)
+        lay.addWidget(QLabel("Ctrl+Enter отправляет сообщение, Shift+Enter начинает новую строку."))
         pages[1].addWidget(self.show_offline)
         option("double_enter", "Двойной Enter для отправки вместо одиночного")
         option("send_typing", "Сообщать собеседнику о наборе текста", True)
@@ -333,7 +347,7 @@ class SettingsDialog(QDialog):
         section("Готовые ответы")
         self.replies = QTextEdit()
         self.replies.setAcceptRichText(False)
-        self.replies.setPlainText(cfg.get("replies", "Привет!\nПока!"))
+        self.replies.setPlainText(cfg.get("replies", "Привет\nПока"))
         self.replies.setPlaceholderText("Один ответ на строку")
         self.replies.setFixedHeight(110)
         lay.addWidget(self.replies)
@@ -361,7 +375,7 @@ class SettingsDialog(QDialog):
         section("Звуки")
         self.sound.setText("Включить звуки")
         lay.addWidget(self.sound)
-        number("volume", "Громкость, %", 80, 0, 100)
+        number("volume", "Громкость, %", 100, 0, 100)
         option("sound_message", "Входящее сообщение", True)
         option("sound_active", "Звук также в открытом активном чате")
         option("sound_sent", "Сообщение отправлено")
@@ -373,7 +387,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(test)
 
         lay = pages[7]
-        section("Глобальные сочетания X11")
+        section("Глобальные сочетания клавиш")
         self.keys = {}
         for action, title, default in KEYS:
             row = QHBoxLayout()
@@ -403,13 +417,32 @@ class SettingsDialog(QDialog):
             lay.addLayout(row)
         for page in pages:
             page.addStretch()
-        buttons = buttons_row(self, "ОК")
-        apply_btn = QPushButton("Применить")
-        apply_btn.clicked.connect(lambda: self.parent().app.apply_settings(self))
-        buttons.addWidget(apply_btn)
-        outer.addLayout(buttons)
+        reset = QAction("Вернуть настройки по умолчанию", self)
+        reset.triggered.connect(self.reset_options)
+        bar = self.tabs.tabBar()
+        bar.setContextMenuPolicy(Qt.ActionsContextMenu)
+        bar.addAction(reset)
+        bar.setToolTip("Правый щелчок — вернуть настройки по умолчанию")
+        outer.addLayout(buttons_row(self, "Применить"))
         area = self.screen().availableGeometry()
         self.resize(min(area.width(), 940), min(int(area.height() * .85), 690))
+
+    def reset_options(self):
+        for key, box in self.options.items():
+            box.setChecked(self.standard.get(key, False))
+        for key, field in self.numbers.items():
+            field.setValue(self.standard[key])
+        for action, _, default in KEYS:
+            self.keys[action].setKeySequence(QKeySequence(default))
+        self.autostart.setChecked(False)
+        self.autologin.setChecked(False)
+        self.start_hidden.setChecked(True)
+        self.check_updates.setChecked(True)
+        self.enter_sends.setChecked(False)
+        self.show_offline.setChecked(True)
+        self.notify.setCurrentIndex(self.notify.findData("timed"))
+        self.preview.setChecked(True)
+        self.sound.setChecked(True)
 
     def apply(self) -> None:
         self.cfg.update({key: box.isChecked() for key, box in self.options.items()})
